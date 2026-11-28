@@ -6,6 +6,8 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { FOLLOWUPS_PICKS } from '../../../../lib/offered.mjs';
 import { contextDir, expandHome } from '../../../../lib/paths.mjs';
 import { readJson, writeJson, writeText } from '../../../../lib/jsonio.mjs';
 import { ROOT, script, askedChannels } from '../steps.mjs';
@@ -97,6 +99,75 @@ export const peopleScaleOf = (t) => {
   const w = m[1].toLowerCase();
   return w === 'all' ? 'all' : w === 'top' ? 'top' : 'none';
 };
+// Sending asked again ("check again", "Same setup?" with sending changed): the questions about what reads replies come
+// with it again, never left answered from the last time, and last time's auto-send yes (which turns auto-send on at
+// the approval, steps/approval.mjs) goes with it.
+// autosend_said_event and autosend_said_at: the event that yes was given at, and a stamp naming that one yes. At any
+// other event the approval step asks again first; that event's answer (autosend_again*) holds only for the yes it
+// answered, and goes with it.
+export const SENDING_READERS_AGAIN = {
+  inbox_read_asked: false,
+  mailbox_replies: null,
+  autosend_said: null,
+  autosend_said_event: null,
+  autosend_said_at: null,
+  setup_pick: null,
+  autosend_again: null,
+  autosend_again_said: null,
+  autosend_again_for: null
+};
+// The auto-send part of that, for a no to sending: the yes, its event and stamp, the pick, and this event's answer.
+export const AUTOSEND_RESET = Object.fromEntries(Object.entries(SENDING_READERS_AGAIN).filter(([k]) => /^(autosend_|setup_pick$)/.test(k)));
+export const SENDING_READER_KEYS = Object.keys(SENDING_READERS_AGAIN);
+// A yes that is only a yes, by an allow-list: after trimming, case-folding and dropping a trailing "." or "!" and
+// surrounding quotes, the whole answer is a yes word with nothing after it but "please", "thanks", "go ahead" and the
+// like ("yes", "Yes!", "ok, go ahead", "yes please"), or exactly one of the question's offered yes texts (`options`;
+// a trailing "(recommended)" may be left out). Anything else ("ok I'll do it", "yes, tomorrow", "yes, leave them as
+// drafts", "sure, use gmail") isn't one: the caller asks again or reads it as a no.
+const YES_TAILS = "please|thanks|thank you|go ahead|do it|do that|sounds good|that's fine";
+const PLAIN_YES = new RegExp(`^(?:yes|y|yeah|yep|sure|ok|okay)(?:[\\s,]+(?:${YES_TAILS}))*$`);
+// The words of an answer: text, or the {answer|said} form the savers take; anything else is no words.
+const wordsOf = (t) => (typeof t === 'string' ? t : t && typeof t === 'object' && typeof (t.answer ?? t.said) === 'string' ? t.answer ?? t.said : '');
+export const normAnswer = (t) =>
+  wordsOf(t)
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .trim()
+    .toLowerCase()
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/[.!]+$/, '')
+    .replace(/^["']+|["']+$/g, '')
+    .trim()
+    .replace(/\s+/g, ' ');
+const dropRecommended = (t) => t.replace(/\s*\(recommended\)$/, '').trim();
+export const strictYes = (t, { options = [] } = {}) => {
+  const s = normAnswer(t);
+  if (!s) return false;
+  if (PLAIN_YES.test(s)) return true;
+  return options.some((o) => {
+    const n = normAnswer(o);
+    return s === n || s === dropRecommended(n);
+  });
+};
+// The Claude Code follow-up pick (lib/offered.mjs FOLLOWUPS_PICKS) the whole answer names: its full option, its label
+// (with or without "(recommended)") or its lead phrase, compared as strictYes compares. Null for anything else
+// ("Automatically? no", "automatically, but only for this event").
+export const pickOf = (t) => {
+  const s = normAnswer(t);
+  if (!s) return null;
+  const hit = FOLLOWUPS_PICKS.find((p) => {
+    const label = p.option.split(': ')[0];
+    return [p.option, label, p.lead].some((o) => {
+      const n = normAnswer(o);
+      return s === n || s === dropRecommended(n);
+    });
+  });
+  return hit ? hit.pick : null;
+};
+// A stamp for one auto-send yes (SENDING_READERS_AGAIN autosend_said_at), also kept in that event's folder
+// (autosend-yes.json): a folder made again under the same name has none, so it asks first.
+export const AUTOSEND_YES_FILE = 'autosend-yes.json';
+export const yesStamp = (c) => `${new Date(c?.now || Date.now()).toISOString()}#${randomBytes(4).toString('hex')}`;
 export const isNo = (v) => typeof v === 'string' && /^(none|no|skip|nothing|n\/a|-)$/i.test(v.trim());
 // A path the user typed, with "~/" read as their home folder.
 export const pathOf = (v) => expandHome(typeof v === 'string' ? v : v?.path || v?.file);

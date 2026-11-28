@@ -58,7 +58,7 @@ const ANSWER = (st, own = {}) => ({
   drafter: () => { st.cfg.drafter = { name: 'acme-sdr', gaps: [] }; }, drafter_sample: () => { st.ans.drafter_sample_ok = true; }, seller_framing: () => { st.ans.seller_framing = 'no'; },
   offer: () => { st.ans.offer_asked = true; }, true_claims: () => { st.ans.claims_confirmed = true; }, samples: () => { st.ans.samples_ok = true; }, languages: () => { st.cfg.languages = ['German', 'English']; }, basics: () => { st.ans.basics_asked = true; },
   reach_channels: () => { st.ans.reach_asked = true; st.cfg.reach = own.reach || []; },
-  sending: () => { st.ans.sending_asked = true; st.ans.sending_channels = own.channels || []; }, send_setup: () => { st.ans.send_setup_done = true; }, followups_mode: () => { st.cfg.sending = { followups: 'scheduled' }; },
+  sending: () => { st.ans.sending_asked = true; st.ans.sending_channels = own.channels || []; }, mailbox_replies: () => { st.ans.mailbox_replies = 'yes'; }, send_setup: () => { st.ans.send_setup_done = true; }, followups_mode: () => { st.cfg.sending = { followups: 'scheduled' }; },
   touches: () => { st.ans.touches_asked = true; },
   message_route: () => { st.ans.message_route_asked = true; }, followup_gap: () => { st.ans.followup_gap_asked = true; }, crm_log: () => { st.cfg.crm_log = 'tasks'; }, colleague_notes: () => { st.ans.colleague_notes_asked = true; st.cfg.colleague_notes = false; },
   about: () => { st.ans.about_asked = true; }, insights: () => { st.ans.insights_asked = true; },
@@ -137,7 +137,8 @@ test('tree: setup levels — quick asks the fewest and reads nothing connected, 
   assert.ok(q.asked.length < st.asked.length && st.asked.length < f.asked.length, `${q.asked.length} ${st.asked.length} ${f.asked.length}`);
   const quickIds = ids(q.asked);
   assert.equal(quickIds.filter((id) => id === 'touches').length, 1, 'quick asks for the touch count once');
-  assert.ok(quickIds.filter((id) => !['touches', 'sending', 'send_setup', 'followups_mode'].includes(id)).length <= 9, `quick: ${q.asked.join(' ')}`);
+  // mailbox_replies is a sending question: it comes only with a yes to sending email, as send_setup does (0.1.9).
+  assert.ok(quickIds.filter((id) => !['touches', 'sending', 'send_setup', 'mailbox_replies', 'followups_mode'].includes(id)).length <= 9, `quick: ${q.asked.join(' ')}`);
   if (process.env.SHOW_LEVELS) console.log(JSON.stringify({ quick: q.asked, standard: st.asked, full: f.asked }));
   // The README's counts are this walk's (a seller working alone with a CRM, mailbox and calendar connected).
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');

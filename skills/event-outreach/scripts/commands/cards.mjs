@@ -22,21 +22,25 @@ import { touchBefore, PASSED_WHY, linkedInAt } from '../../../../lib/route.mjs';
 import { renderOutbox, renderOutOfDate, mailOf } from '../outbox.mjs';
 import { hashOf, pickAt, whereAt, appGone, routeOf, wentBeforeAt, passedAt } from './routes.mjs';
 import { isOut, labelOf, ctxOf, colleagueTold, takenTest } from './context.mjs';
-import { savedDraft, readTodo, draftFiles, ledgerTouch, followupDayOf, laterSent } from './saved-drafts.mjs';
+import { savedDraft, readTodo, draftFiles, draftFile, ledgerTouch, followupDayOf, laterSent } from './saved-drafts.mjs';
 import { addressBusyToday, busyWhy, homeSends, lastReplyCheck } from '../../../../lib/sendcheck.mjs';
 import { autosendLive, stepMark, autosendDueDay, routineHeld } from '../../../../lib/autosend/common.mjs';
 import { sessionWhy } from '../../../../lib/autosend/sync.mjs';
 import { standingPick } from '../../../../lib/autosend/approval.mjs';
 import { addDays, dayWords } from '../../../../lib/tz.mjs';
 
-function cardsFrom(c, jobs, { pendingOnly }) {
+// read: how a draft file is read (allOutboxCards passes the copy it read already).
+function cardsFrom(c, jobs, { pendingOnly }, read = (f) => readJson(f, null)) {
   const cards = [];
   let sends = null; // every event's sends, read once, for the first card that needs them
+  // The settings, read once (at the first card that asks) for every card: nothing here writes them.
+  let cfg = null;
+  const config = () => (cfg ||= { v: loadConfig() }).v;
   for (const j of jobs) {
     // The card's text and verdict are the ledger's: the fingerprinted text of the latest save, which for the
     // outbox is the approved one. A working copy changed since (by hand) has no card: what the outbox offers
     // as approved is only ever what was approved.
-    const d = savedDraft(c, j.id, j.touch, readJson(j.draft_file, null));
+    const d = savedDraft(c, j.id, j.touch, read(j.draft_file));
     if (!d) continue;
     // Every card, the review page's included, is for someone who may still be contacted.
     if (c.blocked(j.id, d.kind === 'coordinate' ? 'coordinate' : 'message')) continue;
@@ -147,7 +151,7 @@ function cardsFrom(c, jobs, { pendingOnly }) {
       staged_unattended: c.state[j.id]?.touches?.[j.touch]?.stage_released?.unattended || c.state[j.id]?.touches?.[j.touch]?.staged?.unattended ? true : undefined,
       // A LinkedIn follow-up the user sends by hand, its day come: floorboss can't read LinkedIn, so it is listed as due
       // only once the user said whether they replied there since the message before it (or that inbox was read).
-      li_reply_unchecked: liReplyUnchecked(c, j, due) || undefined,
+      li_reply_unchecked: liReplyUnchecked(c, j, due, config) || undefined,
       // The approved text's fingerprint: a CRM task made from older text, or for another day, is replaced.
       approved_hash: tc?.approved?.hash || undefined,
       // The day the message before this one went (YYYY-MM-DD), for the reply check in its task.
@@ -189,9 +193,9 @@ function taskChanged(st, touch, hash, day) {
 }
 
 // Whether a LinkedIn follow-up whose day has come still waits for the user's word about a LinkedIn reply.
-function liReplyUnchecked(c, j, due) {
+function liReplyUnchecked(c, j, due, config = loadConfig) {
   // With a CRM task tool: no question. The follow-up's task carries the check, made as the user sends it.
-  if (loadConfig().connectors?.['crm.create_task'] && !c.folded?.tool_failed?.['crm.create_task']) return false;
+  if (config().connectors?.['crm.create_task'] && !c.folded?.tool_failed?.['crm.create_task']) return false;
   if (j.kind !== 'message' || !(j.touch > 1) || j.channel !== 'paste' || whereAt(c, j.id, j.touch) !== 'LinkedIn') return false;
   if (!due?.day || due.day > c.today) return false;
   const prev = touchBefore(c.state[j.id], j.touch);
@@ -201,9 +205,10 @@ function liReplyUnchecked(c, j, due) {
 }
 
 // The LinkedIn follow-ups due now that wait for the user's word about a reply there: [{id, name, touch}].
-export function linkedinDue(opts) {
+// given: the event as ctxOf read it, for a caller that has just read it (flow next).
+export function linkedinDue(opts, given = null) {
   need(opts, 'event');
-  const c = ctxOf(opts.event, opts);
+  const c = given || ctxOf(opts.event, opts);
   return { ask: allOutboxCards(c).filter((x) => x.li_reply_unchecked).map((x) => ({ id: x.id, name: x.name, touch: x.touch })) };
 }
 
@@ -356,9 +361,16 @@ export function render(opts) {
 export function allOutboxCards(c) {
   const jobs = [];
   let todoJobs; // read once, on the first approved draft
+  // Each draft file as read here, for the cards and the checks below (nothing here writes one).
+  const drafts = new Map();
+  const draftRead = (f) => {
+    if (!drafts.has(f)) drafts.set(f, readJson(f, null));
+    return drafts.get(f);
+  };
   for (const { file, id, t } of draftFiles(c)) {
     const touch = +t;
     const d = readJson(file);
+    if (d !== undefined) drafts.set(file, d);
     const st = c.state[id]?.touches?.[touch]?.status;
     if (!isOut(st)) continue;
     const job = (todoJobs ||= readTodo(c, { jobs: [] }).jobs).find((j) => j.id === id && j.touch === touch);
@@ -409,10 +421,10 @@ export function allOutboxCards(c) {
   const bookedByOther = takenTest(c);
   // Sent already (only the browser remembered it): out, so it can't be sent twice. Offering a time someone
   // else booked: out until it's redrafted with new times.
-  const stale = (j) =>
-    c.state[j.id]?.sent?.[j.touch] || ((savedDraft(c, j.id, j.touch) || {}).slot_ids || j.slot_ids || []).some((x) => bookedByOther(x, j.id));
+  const saved = (id, touch) => savedDraft(c, id, touch, draftRead(draftFile(c.paths, id, touch)));
+  const stale = (j) => c.state[j.id]?.sent?.[j.touch] || ((saved(j.id, j.touch) || {}).slot_ids || j.slot_ids || []).some((x) => bookedByOther(x, j.id));
   for (let i = confirmations.length - 1; i >= 0; i--) {
-    const d = savedDraft(c, confirmations[i].id, confirmations[i].touch) || {};
+    const d = saved(confirmations[i].id, confirmations[i].touch) || {};
     if (d.booked_slot && d.booked_slot !== c.state[confirmations[i].id]?.booked) confirmations.splice(i, 1);
   }
   // An auto-send message offering a time someone else booked stays on the page, held (time_taken), so it isn't lost
@@ -425,7 +437,8 @@ export function allOutboxCards(c) {
   return cardsFrom(
     c,
     [...confirmations.filter((j) => !c.blocked(j.id)), ...[...latest.values()].filter((j) => !sentOrDone(j.id) && !c.blocked(j.id, j.kind))],
-    { pendingOnly: false }
+    { pendingOnly: false },
+    draftRead
   );
 }
 

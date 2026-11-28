@@ -12,7 +12,7 @@ import { zoneFrom } from '../../../../lib/tz.mjs';
 import { handSend } from '../../../../lib/harness.mjs';
 import { parseDncReport } from '../../../crm-triage/scripts/dnc.mjs';
 import { segmentsMd, setVoiceField } from '../profile-write.mjs';
-import { cli, answers, forMock, writeWorkText, config, text, writeProfile, QUICK_ASSUMES, isNo, zoneExample, profileFile } from './helpers.mjs';
+import { cli, answers, forMock, writeWorkText, config, text, writeProfile, QUICK_ASSUMES, isNo, zoneExample, profileFile, SENDING_READER_KEYS } from './helpers.mjs';
 
 export const SETUP_SAVERS = {
   // The event this run is for: an existing one (its name or slug), or a new one (its own answers start empty;
@@ -70,7 +70,9 @@ export const SETUP_SAVERS = {
         o.end,
         '--zone',
         o.zone,
-        ...(o.short_name ? ['--short-name', o.short_name] : [])
+        ...(o.short_name ? ['--short-name', o.short_name] : []),
+        // A past edition on purpose, in the user's words; otherwise dates already over are refused.
+        ...(o.past === true ? ['--past'] : [])
       ],
       c
     );
@@ -160,7 +162,7 @@ export const SETUP_SAVERS = {
       '\\b(voice|tone)\\b': ['samples_ok', 'samples_skipped', 'account_intake'],
       '\\b(sign|sign-off|signature|name)\\b|\\b(moved|live in|city)\\b': ['about_you_asked'],
       '\\b(offer|product|proof|sell)\\b': ['offer_asked', 'claims_confirmed'],
-      '\\b(send|sending)\\b': ['sending_asked', 'sending_channels', 'send_setup_done'],
+      '\\b(send|sending)\\b': ['sending_asked', 'sending_channels', 'send_setup_done', ...SENDING_READER_KEYS],
       'setup level|more setup|less setup|\\b(quick|full|standard) setup\\b': ['setup_level'],
       'do-not-contact|do not contact list|\\bdnc\\b': ['dnc_asked', 'accounts_asked']
     };
@@ -203,7 +205,7 @@ export const SETUP_SAVERS = {
     return r;
   },
   // How much setup: quick (the list and drafts, nothing connected used), standard (+ the CRM, mailbox and
-  // calendar read, team and customers, tone), full (+ sending, reading replies, CRM logging). Changeable any time.
+  // calendar read, team and customers, tone), full (+ channel order, follow-up days, CRM logging). Sending, and reading replies with it, is asked at every level. Changeable any time.
   setup_level: (v, c) => {
     const t = String(typeof v === 'object' && v ? v.level : v).toLowerCase();
     const rec = (levelOptions(c.ob).find((o) => /\(recommended\)/.test(o)) || 'standard').split(/[ :(]/)[0];

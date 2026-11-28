@@ -30,6 +30,14 @@ function create(opts) {
   if (!isDateKey(opts.start) || !isDateKey(opts.end) || opts.end < opts.start) {
     throw new Error('Dates must be days that exist, like 2026-10-27, with the end on or after the start.');
   }
+  // An edition that is already over (its last day before today, in the event's own zone) is the wrong edition most
+  // of the time: a search returned last year's dates. It is saved only when the user says it is a past event (--past).
+  const today = tzHelpers.todayKeyIn(opts.zone, nowFrom(opts));
+  if (opts.end < today && opts.past !== true) {
+    throw new Error(
+      `Those dates (${opts.start} to ${opts.end}) are already over: today is ${today}. Ask the user for the next edition's dates. Save a past event only if the user says it is one on purpose (past: true).`
+    );
+  }
   // An event's file is never replaced: that would drop its settings, its lists and the mock's mark. A slug asked for
   // that is taken is refused; one made from the name takes the next free one ("test-expo-2"), as for a yearly event.
   const taken = (s) => existsSync(files(s).dir) || isMockSlug(s);

@@ -400,16 +400,61 @@ const related = (a, b) => {
   return v;
 };
 const viaCache = new Map();
+// A list of company keys by what is on it: one number per distinct list, worked out once per array (kept with its
+// length, so an array that grew or shrank is looked at again). Two lists of the same length share answers only when
+// they hold the same keys.
+const listIds = new Map();
+const listIdSeen = new WeakMap();
+const listIdOf = (listKeys) => {
+  const was = listIdSeen.get(listKeys);
+  if (was && was.n === listKeys.length) return was.id;
+  const text = listKeys.join('\u0001');
+  let id = listIds.get(text);
+  if (id === undefined) listIds.set(text, (id = listIds.size));
+  listIdSeen.set(listKeys, { n: listKeys.length, id });
+  return id;
+};
+// For one list of company keys: each key's related keys on it, worked out once per key (a pair asks one
+// set of the other instead of walking the list with both).
+const nearSeen = new WeakMap();
+const nearOn = (listKeys, a) => {
+  let m = nearSeen.get(listKeys);
+  if (!m) nearSeen.set(listKeys, (m = new Map()));
+  let r = m.get(a);
+  if (!r) m.set(a, (r = new Set(listKeys.filter((x) => related(a, x)))));
+  return r;
+};
 export const relatedVia = (a, b, listKeys = []) => {
   if (!a || !b) return false;
   if (related(a, b)) return true;
-  const k = `${a}\u0001${b}\u0001${listKeys.length}`;
+  const k = `${a}\u0001${b}\u0001${listIdOf(listKeys)}`;
   let v = viaCache.get(k);
   if (v === undefined) {
-    v = listKeys.some((x) => x !== a && x !== b && related(a, x) && related(x, b));
+    // listKeys.some((x) => x !== a && x !== b && related(a, x) && related(x, b)), by the two sets.
+    const na = nearOn(listKeys, a);
+    const nb = na.size ? nearOn(listKeys, b) : na;
+    v = false;
+    for (const x of na)
+      if (x !== a && x !== b && nb.has(x)) {
+        v = true;
+        break;
+      }
     viaCache.set(k, v);
   }
   return v;
+};
+
+// relatedVia(account i's key, a contact's company key) for one list of accounts, kept by position: hundreds of people
+// share a few companies, and each is checked against every account. Asked of relatedVia the first time, as before.
+const fuzzySeen = new WeakMap();
+const fuzzyOf = (accounts, listKeys, key) => {
+  let byList = fuzzySeen.get(accounts);
+  if (!byList) fuzzySeen.set(accounts, (byList = new WeakMap()));
+  let byKey = byList.get(listKeys);
+  if (!byKey) byList.set(listKeys, (byKey = new Map()));
+  let row = byKey.get(key);
+  if (!row) byKey.set(key, (row = []));
+  return row;
 };
 
 export function accountMatches(contact, accounts, { sharedDomains = [], listKeys = [] } = {}) {
@@ -418,10 +463,13 @@ export function accountMatches(contact, accounts, { sharedDomains = [], listKeys
   // before: an ISP's own staff write from its domain too. Standing goes only by a company's own domain (bound below).
   const workDom = dom && !isSharedDomain(dom, sharedDomains) ? dom : null;
   const out = [];
-  for (const a of accounts) {
+  const seen = contact.company_key ? fuzzyOf(accounts, listKeys, contact.company_key) : null;
+  for (let i = 0; i < accounts.length; i++) {
+    const a = accounts[i];
     const exact =
       (a.key && contact.company_key && a.key === contact.company_key) || (a.domain && workDom && (workDom === a.domain || workDom.endsWith(`.${a.domain}`)));
-    const fuzzy = !exact && a.key && contact.company_key && relatedVia(a.key, contact.company_key, listKeys);
+    const fuzzy = !exact && a.key && contact.company_key && (seen[i] ??= relatedVia(a.key, contact.company_key, listKeys));
+    if (!(exact || fuzzy)) continue;
     // bound: the address a message goes to is at the account's own email domain (its identifier), and that domain is
     // no mailbox provider's (anyone can have an address at rogers.com or comcast.net). Only then do the CRM's words
     // about the account (its status, its note, its customer standing) go with someone who has no record of their own

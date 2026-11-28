@@ -9,7 +9,19 @@ import { followupsModeOf } from '../steps.mjs';
 import { openingOf, OPENINGS } from '../../../event-outreach/scripts/structures.mjs';
 import { OPTOUT_BUILT_IN } from '../../../../lib/config.mjs';
 import { segmentsMd, bringMd, setAbout, addInsights, addNeverSay, stillTemplate, setVoiceField, voiceFromEmails, splitEmails, lengthRule } from '../profile-write.mjs';
-import { config, answers, text, cli, writeProfile, profileFile, isNo, writeWork, DEFAULT_OPTOUT } from './helpers.mjs';
+import { config, answers, text, cli, writeProfile, profileFile, isNo, writeWork, DEFAULT_OPTOUT, SENDING_READERS_AGAIN, AUTOSEND_RESET, AUTOSEND_YES_FILE, yesStamp, strictYes, pickOf } from './helpers.mjs';
+import { writeJson } from '../../../../lib/jsonio.mjs';
+import { join } from 'node:path';
+import { SENDING_GMAIL_OPTIONS, AUTOSEND_AGAIN_OPTIONS } from '../../../../lib/offered.mjs';
+
+// An auto-send yes, saved with the event it was given at and a stamp naming it, also written in that event's folder:
+// the approval step turns auto-send on from it for that event only (steps/approval.mjs autosendSetupStep).
+function autosendYes(c, fields) {
+  const at = yesStamp(c);
+  const dir = c.event?.paths?.dir;
+  if (dir) writeJson(join(dir, AUTOSEND_YES_FILE), { at });
+  return { ...AUTOSEND_RESET, ...fields, autosend_said_event: c.event?.event?.slug || c.slug || null, autosend_said_at: at };
+}
 
 export const PROFILE_SAVERS = {
   drafting_mode: (v, c) =>
@@ -249,21 +261,46 @@ export const PROFILE_SAVERS = {
             ].filter(Boolean);
     // Codex: a yes is the user's word for auto-send through Gmail drafts; the flow turns it on before approval.
     const says = String(typeof v === 'string' ? v : v?.said || v?.answer || JSON.stringify(v ?? ''));
-    const wantsAuto = !connected() && !isNo(v) && !/^\s*no\b|myself|nowhere|prepare/i.test(says) && /^\s*(?:yes|y|yeah|yep|sure|ok|okay)\b|\bgmail\b|auto/i.test(says);
+    // Strict: the answer starts with a yes word (the offered "yes, send them from my Gmail" does), and any negation
+    // anywhere ("yes but not auto", "don't auto-send", "rather not") refuses it.
+    // One rule with the other yes answers (helpers strictYes): a plain yes or the offered yes, nothing else.
+    const wantsAuto = !connected() && !isNo(v) && strictYes(says, { options: [SENDING_GMAIL_OPTIONS[0]] });
     // "I'll connect my mailbox first": the next question says how, and offers check again or go on without.
     const connectFirst = connected() && !chans.length && /\bconnect\b/i.test(says);
     // LinkedIn is never a channel floorboss sends on: a LinkedIn step is always sent by hand.
-    return answers(c, { sending_channels: chans.filter((x) => x !== 'linkedin'), sending_asked: true, connect_first: connectFirst, ...(wantsAuto ? { autosend_said: String(says || 'yes').slice(0, 200) } : {}) });
+    // Any other answer clears an earlier auto-send yes (Codex) or pick (Claude Code followups_mode): the approval step
+    // turns auto-send on from autosend_said, so a stale one would send after the user said no.
+    return answers(c, {
+      sending_channels: chans.filter((x) => x !== 'linkedin'),
+      sending_asked: true,
+      connect_first: connectFirst,
+      ...(wantsAuto ? autosendYes(c, { autosend_said: String(says || 'yes').slice(0, 200) }) : AUTOSEND_RESET)
+    });
+  },
+  // The auto-send yes was given at another event (steps/approval.mjs autosend_again): this event's own yes or no, for
+  // that one yes (autosend_again_for: its stamp; a new yes asks again). A setup yes saved before the stamp existed (old
+  // state, no autosend_said_at) gets one minted here, saved as a setup answer for every event: each other event still
+  // asks, as its own answer isn't for that stamp, and the yes's own event asks too (its folder has no autosend-yes.json).
+  // Strict (helpers strictYes): a plain yes or the offered yes; a clear no keeps auto-send off here ("yes, I'll send
+  // them myself" is one); anything else is asked again.
+  autosend_again: (v, c) => {
+    const t = String(typeof v === 'object' && v ? v.answer || v.said || '' : v).trim();
+    const no = /^\s*(?:no|nope|n)\b|myself|by hand|manually|not (?:for )?this|rather not|don'?t/i.test(t) && !strictYes(t, { options: [AUTOSEND_AGAIN_OPTIONS[0]] });
+    const yes = strictYes(t, { options: [AUTOSEND_AGAIN_OPTIONS[0]] });
+    if (!no && !yes)
+      throw new Error("Ask again: should this event's approved emails be sent as at the last event (yes), or will the user send them (no)? Nothing was saved.");
+    const at = c.ob?.ans?.autosend_said_at || yesStamp(c);
+    return answers(c, { autosend_said_at: at, autosend_again: no ? 'no' : 'yes', autosend_again_said: t.slice(0, 200), autosend_again_for: at });
   },
   mailbox_connect: (v, c) =>
     /check|again|^\s*1\b/i.test(String(v?.answer ?? v))
-      ? answers(c, { connect_first: false, sending_asked: false, rescan_at: new Date(Date.now()).toISOString() })
+      ? answers(c, { connect_first: false, sending_asked: false, ...SENDING_READERS_AGAIN, rescan_at: new Date(Date.now()).toISOString() })
       : answers(c, { connect_first: false }),
   linkedin_send: (v, c) => answers(c, /accept/i.test(String(v)) ? { linkedin_send_ack: true } : { linkedin_send_declined: true }),
   send_setup: (v, c) => {
     if (isNo(v) || /^\s*skip\b/i.test(String(v))) return answers(c, { send_setup_skipped: true });
     // A mailbox that can't send (onboarding-tree send_setup): look again at what is connected, then ask sending again.
-    if (/^\s*check again\b/i.test(String(v))) return answers(c, { sending_asked: false, rescan_at: new Date(Date.now()).toISOString() });
+    if (/^\s*check again\b/i.test(String(v))) return answers(c, { sending_asked: false, ...SENDING_READERS_AGAIN, rescan_at: new Date(Date.now()).toISOString() });
     const o = typeof v === 'object' ? v : { own_email: String(v) };
     config(c, { ...(o.own_email ? { own_email: o.own_email } : {}), ...(o.own_phone ? { own_phone: o.own_phone } : {}) });
     return answers(c, o.done ? { send_setup_done: true } : {});
@@ -273,9 +310,10 @@ export const PROFILE_SAVERS = {
     // routine) before the approval, so the final four-option choice comes and decides; the setup answer is that
     // choice's default (setup_pick). Picks 2 and 3 there send nothing.
     const said = String(typeof v === 'object' && v ? v.answer || v.said || '' : v);
-    const pick = /^\s*automatically\b/i.test(said) ? 'auto' : /^\s*in my gmail drafts\b/i.test(said) ? 'drafts' : /^\s*i'?ll send them myself\b/i.test(said) ? 'self' : null;
+    // A whole offered answer only (helpers pickOf), never a prefix: "Automatically? no" is no pick.
+    const pick = pickOf(said);
     if (pick) {
-      if (connected()) answers(c, { autosend_said: said.slice(0, 200), setup_pick: pick });
+      if (connected()) answers(c, autosendYes(c, { autosend_said: said.slice(0, 200), setup_pick: pick }));
       v = 'scheduled';
     }
     if (!followupsModeOf(v)) throw new Error('Ask again: should follow-ups go on their day by themselves, or wait for the user to approve each round?');

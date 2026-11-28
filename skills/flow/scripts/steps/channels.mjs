@@ -6,7 +6,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson } from '../../../../lib/jsonio.mjs';
 import { plural } from '../../../../lib/plural.mjs';
-import { cli, step, node, onToolError, toolDown, errorFile } from './shared.mjs';
+import { cli, cliHere, outreachCtx, step, node, onToolError, toolDown, errorFile } from './shared.mjs';
+import { linkedinDue } from '../../../event-outreach/scripts/commands/cards.mjs';
 import { CRM_ADD_FIELDS, CRM_BROWSER_FIELDS } from '../../../event-context/scripts/onboarding-tree.mjs';
 
 // LinkedIn and event-app messages that went out are logged in the CRM (crm_log: browser): one yes opens a
@@ -295,7 +296,8 @@ export function replyQuestion(people) {
 // A LinkedIn follow-up the user sends by hand is listed as due only once they said whether that person replied on
 // LinkedIn, which floorboss can't read: one question for everyone due (or a read of that inbox, where allowed).
 export function linkedinReplyStep(c, e) {
-  const r = cli('event-outreach', ['linkedin-due', '--event', e.event.slug], c);
+  // Run here, from the step's reading of the event (outreachCtx): it only reads.
+  const r = JSON.parse(JSON.stringify(cliHere('event-outreach', ['linkedin-due', '--event', e.event.slug], c.now, (opts) => linkedinDue(opts, outreachCtx(e, opts)))));
   const people = (r.ask || []).filter((x, i, a) => a.findIndex((y) => y.id === x.id) === i).map((x) => ({ id: x.id, name: x.name || x.id }));
   if (!people.length) return null;
   if (e.settings.inbox_read?.linkedin === true && !e.state.tool_failed?.['inbox.linkedin'])

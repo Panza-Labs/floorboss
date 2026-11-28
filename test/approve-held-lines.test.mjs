@@ -25,7 +25,7 @@ test('a contact that cannot be written to is said once for everyone it holds, wi
   const refused = ['c001', 'c002', 'c003'].map((id) => ({ id, touch: 1, kind: 'message', reason: why, cause: 'blocked', blocking: `${id}:1`, blocking_kind: 'message', why }));
   const h = (await heldLines({ refused, offered: [], candidates: refused.map((r) => `${r.id}:1`), nameOf, whole: true }));
   assert.equal(h.lines.length, 1, JSON.stringify(h.lines));
-  assert.match(h.lines[0], /^floorboss can't write to 3 people now \(Ana Berg, Bo Li and Cy Ng\): line 336 of the ledger is damaged/);
+  assert.match(h.lines[0], /^floorboss can't write to 3 people now, Ana Berg \(c001\), Bo Li \(c002\) and Cy Ng \(c003\): line 336 of the ledger is damaged/);
   assert.match(h.lines[0], /fix or delete the line, then run again\.$/);
   assert.doesNotMatch(h.lines[0], /"edit |"drop |rewritten/);
   assert.equal(h.problem, true);

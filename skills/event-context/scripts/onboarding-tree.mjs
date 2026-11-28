@@ -9,6 +9,7 @@
 // Each node: id, round, when(s) → applies?, done(s) → answered?, ask(s) → text, options(s) → [...], saves.
 
 import { connected, harness, HARNESSES } from '../../../lib/harness.mjs';
+import { SENDING_GMAIL_OPTIONS, MAILBOX_REPLIES_OPTIONS, FOLLOWUPS_PICKS } from '../../../lib/offered.mjs';
 import { personNames, personName } from './scan.mjs';
 import { systemZone } from '../../../lib/tz.mjs';
 import { leadDays, suggestedTouches } from '../../../lib/config.mjs';
@@ -98,15 +99,55 @@ const LEVEL_OF = {
 const levelOf = (s) => s.ans.setup_level || null;
 export const levelAllows = (id, level) =>
   !level || (id === 'sending' && !connected()) || LEVELS.indexOf(LEVEL_OF[id] || 'quick') <= LEVELS.indexOf(level);
+// The channels floorboss sends on, however they were saved: the answer file keeps a list as JSON text ("[]" is a no).
+const channelsOf = (s) => {
+  const raw = s.ans?.sending_channels;
+  if (raw == null || raw === '') return [];
+  if (Array.isArray(raw)) return raw.map(String);
+  try {
+    return [].concat(JSON.parse(raw)).map(String);
+  } catch {
+    return String(raw).split(/[\s,]+/).filter(Boolean);
+  }
+};
+// Reading replies is a safety part, not a level extra: once the user says yes to floorboss sending, the
+// reply-read questions are asked at every level, so a follow-up stops when someone answers. autosend_said is the
+// user's words (Codex: a yes to sending from Gmail).
+const sendsYes = (s) => channelsOf(s).length > 0 || String(s.ans?.autosend_said ?? '').trim() !== '';
+// An auto-send yes saved at setup: the "Same setup?" read-back names it, and says it is asked again for the new event
+// (flow steps/approval.mjs autosendSetupStep), never "you send the messages".
+const sendsAuto = (s) => String(s.ans?.autosend_said ?? '').trim() !== '';
+const AUTO_AGAIN = 'floorboss asks again for this event';
+// What the Claude Code pick was (setup_pick): only "auto" is auto-send; the other two are the final choice's default.
+const autoWords = (s) =>
+  s.ans?.setup_pick === 'drafts' ? 'follow-ups into your Gmail drafts' : s.ans?.setup_pick === 'self' ? 'you send the follow-ups yourself' : 'with auto-send';
+const sendsEmail = (s) => channelsOf(s).includes('email');
+export const asks = (id, s) => levelAllows(id, levelOf(s)) || (id === 'inbox_read' && sendsYes(s));
+// What reads replies now: the mailbox reader, the CRM's record of email, the browser inboxes the user allowed, or
+// the auto-send routine (it searches Gmail itself before each follow-up). The answers to the mailbox and CRM
+// questions alone read nothing.
+const readsReplies = (s) =>
+  !!s.cfg?.connectors?.['email.messages'] ||
+  !!s.cfg?.connectors?.['crm.activity'] ||
+  s.cfg?.inbox_read?.linkedin === true ||
+  s.cfg?.inbox_read?.app === true ||
+  s.ans?.setup_pick === 'auto';
+// What reads email replies (and bounces) by the time follow-ups go: a saved mailbox reader or the CRM's record of email,
+// or the mailbox reader the user just said yes to (connected on the next step).
+const emailReplyReader = (s) => !!s.cfg?.connectors?.['email.messages'] || !!s.cfg?.connectors?.['crm.activity'] || s.ans?.mailbox_replies === 'yes';
+// Something that could read replies is still to be offered after the sending question: a mailbox (the mailbox
+// question, or auto-send through it) or a browser for LinkedIn or the event app (inbox_read).
+const replyReaderAhead = (s) =>
+  any(s.inv?.found?.email) || (any(s.inv?.found?.browser) && (!!s.ev?.app_name || s.ans?.list_has_linkedin === true));
 const found = (s, k) => names(s, k);
 export function levelOptions(s) {
   const tools = [...found(s, 'crm'), ...found(s, 'email'), ...found(s, 'calendar')];
   const crm = found(s, 'crm');
   return [
-    `quick${tools.length ? '' : ' (recommended)'}: your list, who you want to meet and what you offer, then drafts; you choose whether floorboss sends them. It assumes you work alone, with no customer list (CRM) and no writing samples. Web research on the shortlisted companies and people starts on its own, with a heads-up; say "skip" and it stops.${tools.length ? ` Nothing connected is used${crm.length ? `, so ${crm.join(' or ')} isn't checked: someone you already work with, a coworker's contact or an opt-out could get a first-time note` : ''}.` : ''}`,
-    `standard${tools.length ? ' (recommended)' : ''}: also checks the list against ${tools.length ? tools.join(', ') : 'your customer list (CRM) export or contacts file'} (who you know, who a coworker owns, who opted out), asks about your team and customers with real names and counts, and sets your tone from samples.`,
+    `quick${tools.length ? '' : ' (recommended)'}: your list, who you want to meet and what you offer, then drafts; at any level you choose whether floorboss sends them. It assumes you work alone, with no customer list (CRM) and no writing samples. Web research on the shortlisted companies and people starts on its own, with a heads-up; say "skip" and it stops.${tools.length ? ` Nothing connected is used except for sending, if you turn it on${crm.length ? `, so ${crm.join(' or ')} isn't checked: someone you already work with, a coworker's contact or an opt-out could get a first-time note` : ''}.` : ''}`,
+    `standard${tools.length ? ' (recommended)' : ''}: also checks the list against ${tools.length ? tools.join(', ') : 'your customer list (CRM) export or contacts file'} (who you know, who a coworker owns, who opted out), asks about your team and customers with real names and counts, and sets your tone from samples. Sending is its own choice here too.`,
     connected()
-      ? `full: everything in standard, plus floorboss sends what you approve${sendMail(s).length ? ` from ${sendMail(s)[0]}` : ''}${readOnlyMail(s).length && !sendMail(s).length ? ` where it can (${readOnlyLine(s)})` : ''}, reads replies to stop follow-ups (LinkedIn and the event app only with your yes for each), and logs messages in your CRM.`
+      ? `full: everything in standard, plus the order of channels, the days between follow-ups and logging messages in your CRM. With sending on, floorboss sends what you approve${sendMail(s).length ? ` from ${sendMail(s)[0]}` : ''}${readOnlyMail(s).length && !sendMail(s).length ? ` where it can (${readOnlyLine(s)})` : ''}.`
       : `full: everything in standard, plus the order of channels and the days between follow-ups. You still send every message yourself, from your own mail app: floorboss uses no connected tools in ${HARNESSES[harness()].label}.`
   ];
 }
@@ -127,6 +168,14 @@ export function importAsk(s) {
   return `Use ${parts.join(', and ')}?`;
 }
 
+// The event's dates: the next edition from today (floorboss's clock), never a year the model guesses. Search results
+// are the source at this step: in Claude Code the guard opens the event's own site only once the list is named.
+export const nextEdition = (today) => {
+  const t = /^\d{4}-\d{2}-\d{2}$/.test(String(today || '')) ? today : new Date().toISOString().slice(0, 10);
+  const y = Number(t.slice(0, 4));
+  return `Today is ${t}: take the next edition, the one that ends on or after today (one under way counts). Search with no year, or ${y} and ${y + 1}, never a year you guess. Search results are the source at this step, not the event's own site. Never say it already happened unless the results show no later edition. If they don't show the dates, ask them for its dates and city, or to paste the page's text.`;
+};
+
 export const NODES = [
   {
     id: 'setup_level',
@@ -146,7 +195,7 @@ export const NODES = [
     when: (s) => !!s.ev && !!s.ans.setup_level && !s.cfg.goal && Object.keys(s.onboarding?.events || {}).some((k) => k !== s.ev.slug),
     done: (s) => s.ans.setup_reused === true,
     ask: (s) =>
-      `Same setup as last time? ${[`${s.ans.setup_level} setup`, s.ans.crm_choice && s.ans.crm_choice !== 'none' ? `your CRM (${(s.ans.crm_server && personName(s.ans.crm_server)) || s.ans.crm_label || (['other', 'export', 'spreadsheet', 'home-made'].includes(s.ans.crm_choice) ? 'a CSV export' : s.ans.crm_choice)})` : 'no CRM', s.ans.mailbox_choice === 'yes' ? 'your mailbox' : null, s.ans.works_alone === false ? `your team (${(s.cfg.colleagues || []).join(', ') || 'named before'})` : 'just you', s.cfg.own_company ? `${s.cfg.own_company}` : null, (s.ans.sending_channels || []).length ? `sending by ${[].concat(s.ans.sending_channels).join(', ')}` : 'you send the messages'].filter(Boolean).join(', ')}. Your do-not-contact list and voice carry over too. Say yes, or what changed.`,
+      `Same setup as last time? ${[`${s.ans.setup_level} setup`, s.ans.crm_choice && s.ans.crm_choice !== 'none' ? `your CRM (${(s.ans.crm_server && personName(s.ans.crm_server)) || s.ans.crm_label || (['other', 'export', 'spreadsheet', 'home-made'].includes(s.ans.crm_choice) ? 'a CSV export' : s.ans.crm_choice)})` : 'no CRM', s.ans.mailbox_choice === 'yes' ? 'your mailbox' : null, s.ans.works_alone === false ? `your team (${(s.cfg.colleagues || []).join(', ') || 'named before'})` : 'just you', s.cfg.own_company ? `${s.cfg.own_company}` : null, channelsOf(s).length ? `sending by ${channelsOf(s).join(', ')}${sendsAuto(s) ? `, ${autoWords(s)} (${AUTO_AGAIN})` : ''}` : sendsAuto(s) ? `auto-send from your Gmail (${AUTO_AGAIN})` : 'you send the messages'].filter(Boolean).join(', ')}. Your do-not-contact list and voice carry over too. Say yes, or what changed.`,
     options: () => ['yes, same setup', 'something changed: <what>'],
     saves: 'answers: setup_reused'
   },
@@ -171,8 +220,8 @@ export const NODES = [
     when: () => true,
     done: (s) => !!s.ev,
     ask: (s) =>
-      `${s.ans.event_hint ? `They named it already ("${s.ans.event_hint}"): don't ask for the name again; look it up and confirm in one line` : 'Which event is this for? A name or a link. (Look it up and confirm in one line'}: dates, city, and the event's own app for meetings if its site has one. Anything they say they're busy with goes into busy time later.${s.ans.event_hint ? '' : ')'}`,
-    saves: 'the event (slot-finder create), onboarding --event; the app from the event\'s site in the same answer ({"app": "<name>"|null})'
+      `${s.ans.event_hint ? `They named it already ("${s.ans.event_hint}"): don't ask for the name again; look it up and confirm in one line` : 'Which event is this for? A name or a link. (Look it up and confirm in one line'}: dates, city, and the event's own app for meetings if the results name one. ${nextEdition(s.today)} Anything they say they're busy with goes into busy time later.${s.ans.event_hint ? '' : ')'}`,
+    saves: 'the event (slot-finder create), onboarding --event; the event\'s own app, if the results name one, in the same answer ({"app": "<name>"|null})'
   },
   {
     id: 'goal',
@@ -767,11 +816,11 @@ NODES.push(
         ? 'Should floorboss send your approved emails from your Gmail and send the follow-ups on their days, or prepare them for you to send? It never sends anything you have not approved, word for word, and a follow-up never goes to someone who replied.'
         : ![s.inv?.found?.email, s.inv?.found?.chat, s.inv?.found?.browser].some(any)
         ? 'Should floorboss send your approved messages, or prepare them for you to send? Nothing in your setup can send yet (no mailbox, chat app or browser is connected): to have floorboss send, connect your mailbox to Claude and run /floorboss:start again.'
-        : `Should floorboss send the messages itself once you approve them, or prepare them for you to send? It never sends anything you haven't approved, word for word: you'll see each person's whole sequence (first message and follow-ups) before anything goes. Where may it send?`,
+        : `Should floorboss send the messages itself once you approve them, or prepare them for you to send? It never sends anything you haven't approved, word for word: you'll see each person's whole sequence (first message and follow-ups) before anything goes. Where may it send?${readsReplies(s) || replyReaderAhead(s) ? '' : " Nothing connected reads your replies, so floorboss can't see a reply or a bounce: each follow-up waits until you say who replied."}`,
     // Only what this setup can do: a channel with nothing connected to send on isn't offered.
     options: (s) =>
       !connected()
-        ? ['yes, send them from my Gmail', "no, I'll send them myself"]
+        ? [...SENDING_GMAIL_OPTIONS]
         : [
         ...(any(s.inv?.found?.email) ? ['email (your connected mailbox)'] : []),
         ...(s.ev?.app_name && any(s.inv?.found?.browser) ? [`${s.ev.app_name} (in your browser)`] : []),
@@ -781,7 +830,7 @@ NODES.push(
         "nowhere: I'll send them myself"
       ],
     saves:
-      'answers: sending_channels (a list of email, app, chat; empty for none; LinkedIn is never sent by floorboss), autosend_said (Codex only: a yes to sending from Gmail) and sending_asked; email and chat need their send connection set up (discovery, with one test message to the user themselves)'
+      'answers: sending_channels (a list of email, app, chat; empty for none; LinkedIn is never sent by floorboss), autosend_said (Codex only: a yes to sending from Gmail) with autosend_said_event (this event: another event asks again first) and sending_asked; email and chat need their send connection set up (discovery, with one test message to the user themselves)'
   },
   {
     id: 'linkedin_send',
@@ -807,6 +856,31 @@ NODES.push(
         : `To send ${/email/.test(String(s.ans.sending_channels)) ? 'email' : 'chat messages'} itself, floorboss needs the send tool set up: your own ${/email/.test(String(s.ans.sending_channels)) ? 'address' : 'number'} (the only place a test can go), then one test message to yourself that you check arrived. ${/email/.test(String(s.ans.sending_channels)) ? "Propose the connected mailbox's own address and ask only to confirm it" : 'Which number is yours'}?`,
     saves:
       'config: own_email / own_phone; then discovery with screen --sending, test-allow to that address or number, and save-recipe for email.send / chat.send (skills/connectors/SKILL.md); answers: send_setup_done, or send_setup_skipped (that channel then stays "you send it")'
+  },
+  // Email replies and bounces are read in the mailbox (email.messages). Quick never asks about the mailbox, and a no at
+  // standard was about the list: after a yes to sending email, at every level, reading it for replies is offered. A yes
+  // to the mailbox sets up its reader with the history search (steps/setup.mjs): it waits while that is being connected,
+  // and is asked when that saved no reader.
+  {
+    id: 'mailbox_replies',
+    round: 'sending',
+    phase: 'later',
+    when: (s) =>
+      connected() &&
+      sendsEmail(s) &&
+      any(s.inv?.found?.email) &&
+      !(s.ans.mailbox_choice === 'yes' && !s.cfg?.connectors?.['email.history']) &&
+      !s.cfg?.connectors?.['email.messages'] &&
+      !s.cfg?.connectors?.['crm.activity'],
+    done: (s) => !!s.ans.mailbox_replies,
+    ask: (s) =>
+      `Should floorboss read ${names(s, 'email').join(' and ')} for replies and bounces to what it sends, so a follow-up stops when someone answers or an address doesn't work? It only reads.${
+        autosendOffer(s)
+          ? " If not, only auto-send, if you pick it next, checks your Gmail before each follow-up; otherwise each follow-up waits until you say who replied."
+          : " If not, floorboss can't see replies or bounces: each follow-up waits until you say who replied."
+      }`,
+    options: () => [...MAILBOX_REPLIES_OPTIONS],
+    saves: 'answers: mailbox_replies (yes | no); a yes connects the mailbox reader right away (email.messages)'
   },
   {
     id: 'inbox_read',
@@ -943,17 +1017,15 @@ NODES.push(
     options: (s) =>
       autosendOffer(s)
         ? [
-            'Automatically, even with your laptop closed (recommended): floorboss sends each first email from here, and Claude Code asks you before each one. Each follow-up waits in your Gmail drafts, and a daily routine in your Claude account sends it on its day, unless they reply or it bounces. If someone books or says stop, floorboss has you delete their drafts the next time you open it.',
-            "In my Gmail drafts: floorboss sends nothing. Each first email goes into your Gmail drafts, each follow-up goes in after you've sent the first email, the next time you open floorboss, and you press Send.",
-            "I'll send them myself: floorboss sends nothing and shows each one on its day when you open it."
+            ...FOLLOWUPS_PICKS.map((p) => p.option)
           ]
         : [
-            any(s.inv?.found?.email) || any(s.inv?.found?.crm)
+            emailReplyReader(s)
               ? 'scheduled: each follow-up goes the first time you open floorboss on or after its day (Claude Code asks you first), unless they reply, book or say stop (your mailbox or CRM is checked first)'
               : "scheduled: each follow-up goes the first time you open floorboss on or after its day (Claude Code asks you first), unless they reply, book or say stop (you'll be asked whether anyone replied, since nothing connected can see replies)",
             'I approve each round of follow-ups in bulk'
           ],
-    saves: 'config: sending {"channels": [...], "followups": "scheduled" | "each_round", "linkedin_ack": true|false}, all at once; answers: autosend_said, setup_pick (auto | drafts | self, with auto-send offered)'
+    saves: 'config: sending {"channels": [...], "followups": "scheduled" | "each_round", "linkedin_ack": true|false}, all at once; answers: autosend_said, autosend_said_event (this event: another event asks again first), setup_pick (auto | drafts | self, with auto-send offered)'
   }
 );
 
@@ -1007,11 +1079,11 @@ export function planQuestions(s0, { batch = 4, phase = null } = {}) {
   const st = { ans: {}, cfg: {}, ...s };
   for (const [ph, round] of (phase ? [phase] : PHASES).flatMap((p) => ROUNDS.map((r) => [p, r]))) {
     const nodes = NODES.filter((n) => n.round === round && (n.phase || 'first') === ph);
-    const open = nodes.filter((n) => levelAllows(n.id, levelOf(st)) && n.when(st) && !n.done(st));
+    const open = nodes.filter((n) => asks(n.id, st) && n.when(st) && !n.done(st));
     if (!open.length) continue;
     const skipped = nodes
-      .filter((n) => !levelAllows(n.id, levelOf(st)) || !n.when(st))
-      .map((n) => ({ id: n.id, why: !levelAllows(n.id, levelOf(st)) ? `not part of ${levelOf(st)} setup` : skipWhy(n.id, st) }));
+      .filter((n) => !asks(n.id, st) || !n.when(st))
+      .map((n) => ({ id: n.id, why: !asks(n.id, st) ? `not part of ${levelOf(st)} setup` : skipWhy(n.id, st) }));
     return {
       round,
       phase: ph,
@@ -1081,8 +1153,8 @@ export function defaultsFor(s0) {
     cfg.languages = ['English'];
   // The offer answer carries the proof: its claims aren't asked again (any level).
   if (s.ans.offer_asked === true && s.ans.claims_confirmed !== true) ans.claims_confirmed = true;
-  // What a level leaves out gets its safe default: nothing connected is read below standard, nothing is sent
-  // below full; tone and claims come from what the user said.
+  // What a level leaves out gets its safe default: nothing connected is read below standard except for sending, which
+  // (and what reads replies with it) is asked at every level; tone and claims come from what the user said.
   // Someone who finished onboarding before there were levels went through all of it: full.
   if (!s.ans.setup_level && s.ans.sending_asked === true) ans.setup_level = 'full';
   const lvl = s.ans.setup_level || ans.setup_level;
@@ -1103,8 +1175,16 @@ export function defaultsFor(s0) {
   }
   if (lvl && lvl !== 'full') {
     // Sending is asked at every level, in every host: whether floorboss sends is the user's choice, never a level's.
-    if (s.ans.inbox_read_asked !== true) ans.inbox_read_asked = true;
+    // Reading replies comes with sending: it's left open until sending is answered, and defaulted only on a no.
+    // "I'll connect my mailbox first" saves no channels yet: sending is asked again, so nothing is defaulted then.
+    if (s.ans.inbox_read_asked !== true && s.ans.sending_asked === true && s.ans.connect_first !== true && !sendsYes(s)) ans.inbox_read_asked = true;
     if (s.ans.app_limit_asked !== true && s.ev?.app_name) ans.app_limit_asked = true;
+  }
+  // Setup finished before 0.1.9 marked it answered without asking (quick and standard): someone who sends and never had
+  // a reader set is asked once, at whatever level they are on now.
+  if (lvl && s.ans.inbox_read_asked === true && sendsYes(s) && s.cfg.inbox_read == null && s.ans.inbox_read_reopened !== true) {
+    ans.inbox_read_asked = false;
+    ans.inbox_read_reopened = true;
   }
   if (lvl === 'quick' && !(Array.isArray(s.cfg.languages) && s.cfg.languages.length) && s.ev && englishZone(s.ev.time_zone)) cfg.languages = ['English'];
   // An answer about one event waits for the event: saved before it, it would be dropped on reading and saved

@@ -5,7 +5,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { readJson } from '../../../../lib/jsonio.mjs';
+import { readJson, writeCount } from '../../../../lib/jsonio.mjs';
 import { eventDir } from '../../../../lib/paths.mjs';
 import { listSources, fingerprint, optOutSays } from '../../../crm-triage/scripts/sources.mjs';
 import { readCsv } from '../../../../lib/csv.mjs';
@@ -13,6 +13,10 @@ import { TASKS } from '../../../connectors/scripts/tasks.mjs';
 import { sessionRun } from '../../../../lib/scope.mjs';
 import { script } from '../context.mjs';
 import { connected } from '../../../../lib/harness.mjs';
+import { parseArgs } from '../../../../lib/args.mjs';
+import { stampRun } from '../../../../lib/runlock.mjs';
+import { ctxOf } from '../../../event-outreach/scripts/commands/context.mjs';
+import { gate as outreachGate } from '../../../event-outreach/scripts/commands/approval.mjs';
 
 export const TASK_FORMAT_ENRICH = TASKS['enrich.person'].format;
 export const node = (skill, ...args) => ['node', script(skill), ...args];
@@ -30,7 +34,67 @@ export function mappingConfirmed(e, kind) {
 // The latest time an input was added, from the ledger.
 export const lastInputAt = (e) => Math.max(0, ...e.entries.filter((x) => x.type === 'input_added').map((x) => Date.parse(x.at)));
 
+// One of floorboss's own commands run in this process instead of a new node: the run lock stamped and the options
+// parsed as the command would do them (lib/args.mjs run), the clock a child would be given (now: FLOORBOSS_NOW, read
+// under floorboss's own tests only; null keeps this process's), and a failure said in the words cli() says a child's
+// in. fn(opts) does the command's work.
+export function cliHere(skill, args, now, fn) {
+  const test = process.env.FLOORBOSS_TEST === '1';
+  const was = process.env.FLOORBOSS_NOW;
+  if (test && now) process.env.FLOORBOSS_NOW = now.toISOString();
+  try {
+    const w0 = writeCount();
+    try {
+      // Named as the child's own stamp would name it (lib/args.mjs run): the command it stands in for, so a step that
+      // starts a run holds the Claude Code session whose shell ran it.
+      stampRun({ script: { skill, sub: args[0] } });
+    } catch {
+      /* the stamp is best effort */
+    }
+    lockWrites += writeCount() - w0;
+    const { opts } = parseArgs(args);
+    return fn(opts);
+  } catch (err) {
+    throw new Error(
+      `${skill} ${args[0]} failed: ${`floorboss: ${err?.message}`
+        .trim()
+        .replace(/^floorboss:\s*/, '')
+        .slice(0, 400)}`
+    );
+  } finally {
+    if (test && now) {
+      if (was === undefined) delete process.env.FLOORBOSS_NOW;
+      else process.env.FLOORBOSS_NOW = was;
+    }
+  }
+}
+
+// The event as event-outreach's commands read it (ctxOf), read once for the commands one step runs here. Read again
+// when anything was written or a command run since (a reading is never used after a change; the run lock stamped
+// below isn't read by it), or for another clock. A moved clock (floorboss's own tests) is read as its instant and as
+// the day its text starts with (lib/clock.mjs movedNow's readers: nowFrom, nowMs, the ledger's awayUntil), so
+// "…12:00:00Z" and "…12:00:00.000Z" are one clock.
+let spawned = 0;
+let lockWrites = 0;
+const outreachRead = new WeakMap();
+const clockKey = (t) => (typeof t === 'string' && t ? [Date.parse(t), t.slice(0, 10)] : null);
+const readKey = (opts) =>
+  JSON.stringify([
+    opts.event,
+    process.env.FLOORBOSS_TEST === '1' ? [clockKey(opts.now), clockKey(process.env.FLOORBOSS_NOW)] : null,
+    spawned,
+    writeCount() - lockWrites
+  ]);
+export function outreachCtx(e, opts) {
+  const had = outreachRead.get(e);
+  if (had && had.key === readKey(opts)) return had.c;
+  const c = ctxOf(opts.event, opts);
+  outreachRead.set(e, { c, key: readKey(opts) });
+  return c;
+}
+
 export function cli(skill, args, c) {
+  spawned++;
   const r = spawnSync(process.execPath, [script(skill), ...args], { encoding: 'utf8', env: { ...process.env, FLOORBOSS_NOW: c.now.toISOString() } });
   if (r.status !== 0)
     throw new Error(
@@ -180,7 +244,27 @@ export function mappingStep(c, e, kind) {
 // A reading a gate showed back and is holding for the user's yes (lib/reading.mjs): the question is that text, word
 // for word, and the answer is the user's own, saved like any other.
 // Judged by the gate itself, as a yes would judge it (the list, the time, the event): a stale reading is never shown.
+// Asked once per step: the question and its pending_confirmation both read it (the same event, read at the same moment).
+const waitingSeen = new WeakMap();
 const waitingText = (e, gate) => {
+  const seen = waitingSeen.get(e) || new Map();
+  waitingSeen.set(e, seen);
+  if (!seen.has(gate)) seen.set(gate, waitingNow(e, gate));
+  return seen.get(gate);
+};
+const waitingNow = (e, gate) => {
+  // The approval's check, run here from the reading the step's approvable check took (outreachCtx): any failure is
+  // "nothing waiting", as a check that fails or answers something unreadable is below.
+  if (gate === 'approval') {
+    try {
+      const out = cliHere('event-outreach', ['gate', '--event', e.event.slug, '--pending-check', '--answers', 'check'], null, (opts) => outreachGate(opts, outreachCtx(e, opts)));
+      const back = JSON.parse(JSON.stringify(out));
+      return back.pending ? back.text : null;
+    } catch {
+      return null;
+    }
+  }
+  spawned++;
   const r = spawnSync(process.execPath, [script(gate === 'shortlist' ? 'crm-triage' : 'event-outreach'), 'gate', '--event', e.event.slug, '--pending-check', '--answers', 'check'], { encoding: 'utf8', env: process.env });
   try {
     const out = JSON.parse(r.stdout);

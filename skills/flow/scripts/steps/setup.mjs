@@ -152,6 +152,10 @@ export function setupSteps(x) {
   // held opt-outs, customers and coworkers' contacts.
   if (!mock) {
     const a = c.ob.ans || {};
+    // The mailbox reader's probe: the user's own address or someone they name, filed under c000, an id no one on a list
+    // has (contact ids start at c001). Said here, not enforced: save-recipe checks only the probe's shape.
+    const SELF_PROBE =
+      " Probe email.messages with the user's own address or someone the user names themselves, never anyone on the list: the mailbox isn't read about the people on it until a message to them has gone. In the probe file, put that one person under the id \"c000\" (no one on a list has it), never a list person's id.";
     const CONNECT = [
       {
         task: 'crm.lookup',
@@ -176,8 +180,17 @@ export function setupSteps(x) {
         chosen: a.mailbox_choice === 'yes',
         what: 'mailbox',
         server: null,
-        also: " Also save email.messages with the tool that reads one person's messages, if one fits (follow-ups check replies with it).",
+        also: ` Also save email.messages with the tool that reads one person's messages, if one fits (follow-ups check replies with it).${SELF_PROBE}`,
         fallback: '"don\'t use the mailbox"'
+      },
+      // Replies and bounces only, said yes to after sending email was turned on (onboarding-tree mailbox_replies).
+      {
+        task: 'email.messages',
+        chosen: a.mailbox_replies === 'yes',
+        what: 'mailbox, to read replies and bounces',
+        server: null,
+        also: ` Save email.messages only: the tool that reads one person's messages (follow-ups check replies and bounces with it).${SELF_PROBE}`,
+        fallback: '"don\'t read my mailbox" (each follow-up then waits until the user says who replied)'
       },
       {
         task: 'calendar.busy',
@@ -229,6 +242,8 @@ export function setupSteps(x) {
         id: 'event',
         question: withWhy('event', 'Which event is this for? A name or a link.'),
         how_to_ask: HAND_SEND_ASKS.event.how,
+        // The main event ask's notes (onboarding-tree event): today's date and the next edition, from search results.
+        for_agent: NODES.find((n) => n.id === 'event').ask({ ...(c.ob || {}), ans: c.ob?.ans || {}, cfg: c.ob?.cfg || {} }),
         answer_format: '{"name","city","start":"YYYY-MM-DD","end":"YYYY-MM-DD","zone":"Area/City"}'
       }
     });

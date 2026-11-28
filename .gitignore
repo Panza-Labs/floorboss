@@ -1,5 +1,7 @@
 node_modules/
 evals/results/
+/sim-results/
+/exec-results/
 .floorboss/
 .DS_Store
 *.log

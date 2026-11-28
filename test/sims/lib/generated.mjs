@@ -142,6 +142,9 @@ function makePersona(spec, H, g, data, friction) {
     tools: { crm: spec.connected?.includes('crm') ? 'crm-a' : 'export', mailbox: !!spec.connected?.includes('history'), calendar: false },
     crm_use: spec.connected?.includes('crm') ? 'yes, look people up there' : 'I\'ll give you an export instead',
     mailbox_use: spec.connected?.includes('history') ? 'yes' : 'no',
+    // Reading replies in the mailbox (0.1.9 asks whoever sends email and has no reader): these personas have no tool
+    // that reads one person's messages, so they say no. One (send-timeout) says yes and declines at the connect step.
+    mailbox_replies: spec.id === 'send-timeout' ? undefined : "no, I'll say who replied",
     // Column mappings: a lazy user says ok; a careful one gives each status its meaning from what they know.
     map_columns_attendees: 'ok',
     map_columns_crm: style.mapping === 'careful' ? (s, H2, sl) => careful(H, sl, spec) : 'ok',
@@ -336,7 +339,12 @@ function makePersona(spec, H, g, data, friction) {
     check_replies_one: (list) => readReplies(list),
   } });
   // The CRM records its mailbox sync can't read from here: the persona says so when asked to connect it.
-  per.connect = (s) => (s.task === 'crm.activity' ? { task: 'crm.activity', answer: "my CRM doesn't log my email" } : null);
+  // The mailbox reader for replies (0.1.9 asks every persona that sends email): a persona with no reader connected
+  // said yes, finds no tool that reads one person's messages, and takes the step's own way out.
+  per.connect = (s) =>
+    s.task === 'crm.activity' ? { task: 'crm.activity', answer: "my CRM doesn't log my email" }
+    : s.task === 'email.messages' ? { task: 'email.messages', answer: "don't read my mailbox" }
+    : null;
   per.call = (item, call) => {
     if (call.task === 'crm.create_contact') {
       const fill = (v) => (Array.isArray(v) ? v.map(fill) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : (/^\{(\w+)\}$/.exec(String(v)) ? (item[/^\{(\w+)\}$/.exec(String(v))[1]] ?? '') : v));

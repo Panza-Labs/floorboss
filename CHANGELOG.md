@@ -2,6 +2,55 @@
 
 All notable changes to floorboss are listed here. The format follows Keep a Changelog.
 
+## [0.1.9] - 2026-11-28
+
+### Security
+- A key file in the data folder is now refused. Before, a data folder set to your home folder, or to a folder
+  that holds key folders (~/.config, ~/.claude), let a checked read return a key or a credentials file. The
+  default data folder was not affected. This was in 0.1.8 and before.
+- A data folder whose real place is a key folder, such as ~/.ssh, is refused.
+- A checked read closes each file it opens once, also when a step fails.
+- The empty temp folder that floorboss makes when its working folder goes away is removed when it ends.
+- The self-check also catches code that passes on `node:fs` calls through `export … from`.
+- An auto-send yes now holds for one event only. The next event asks you first, and a no keeps it off.
+
+### Speed
+- `flow next` reads the event once per step and runs its checks in its own process. The full simulation set
+  went from 65 to 41 minutes on our test machine. Its answers did not change in our comparison runs.
+
+### Setup
+- Reading replies now comes with sending at every level. A yes to sending email brings a question about
+  reading your mailbox for replies and bounces, when a mailbox is connected and nothing reads it yet.
+- Setup tells the assistant to test the mailbox reader on your own address or one you name. floorboss
+  doesn't check which address the test used.
+- The sending question says floorboss can't see replies only when that is true.
+- A no to sending, or asking about it again, clears the old auto-send answer. It can't turn auto-send on later.
+- "Same setup as last time?" now says how your follow-ups go, as you picked them.
+- A yes to reading replies or to auto-send must be the offered answer or a plain yes. A follow-up pick must be
+  one of the offered picks. Anything else is not taken as one.
+
+### Event step
+- The event step takes the next edition from today's date. It no longer says an event is over when a later
+  edition exists.
+- Event dates that are already over are refused unless you confirm a past event.
+- The event step works from search results. When they don't show the dates, it asks you for them and the city.
+
+### Approval
+- A hold for two to four people now names each one with their ID. Five or more already had IDs.
+- The outbox page is shown as out of date when a ledger can't be read.
+
+### Fixes
+- Company matches in the CRM view are kept for each list by its contents. Two lists of the same length
+  could share answers before.
+- The README says the daily task's search leaves Spam out, as SECURITY.md does.
+- Auto-send setup accepts a checkout that ran the simulations.
+
+### Known limits
+- With the data folder set to your home folder, settings files such as ~/.zshrc can still be read. Keep the
+  default data folder.
+- Some tool key files are not on the list of key places yet, for example ~/.codex/auth.json.
+- A hold on a queued Gmail draft is still not read back after the label call.
+
 ## [0.1.8] - 2026-11-28
 
 ### Security

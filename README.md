@@ -195,9 +195,9 @@ check can only hold, never send. The task never writes, edits or deletes a draft
   Resume. When you start floorboss in Codex, it looks for drafts whose day has passed and tells you if daily sending
   looks paused.
 - **What the daily task checks.** It fixes today's date once per run and takes the due drafts oldest first, at most
-  one send per address per run. Right before each send it searches all of Gmail (Spam and Trash included) for
-  anything from that address since your first auto-send yes, and for a bounce naming it; any result holds the draft,
-  an auto-reply too. A follow-up goes only when Sent already has an earlier email to that address, at least a day
+  one send per address per run. Right before each send it searches all of Gmail but Spam (Trash included; Gmail's
+  search leaves Spam out) for anything from that address since your first auto-send yes, and for a bounce naming it;
+  any result holds the draft, an auto-reply too. A follow-up goes only when Sent already has an earlier email to that address, at least a day
   old; otherwise it waits a day. A draft more than 3 days overdue is held (`floorboss/held-late`), so a resumed task
   never sends a backlog at once. An address that isn't exactly one plain address, or a send that fails, is held
   (`floorboss/held-check`), never retried. A search that errors or comes back incomplete sends nothing for that draft
@@ -495,9 +495,9 @@ question is how much setup you want. You can change it any time by saying "more 
 
 | Setup | Setup questions | What you get |
 |---|---|---|
-| **Quick** | about 13 | Your list, who you want to meet and what you offer, your sign-off and free time. It assumes you work alone, with no CRM and no writing samples (it says so when you pick it). Nothing connected is read; whether floorboss sends what you approve is asked, as at every level; if a CRM is connected, it says plainly that it won't be checked. Web research on the shortlisted companies and people starts on its own, with a heads-up; say "skip" and it stops. |
+| **Quick** | about 14 | Your list, who you want to meet and what you offer, your sign-off and free time. It assumes you work alone, with no CRM and no writing samples (it says so when you pick it). Nothing connected is used except for sending, if you turn it on. Whether floorboss sends what you approve is asked, as at every level; a yes to sending email brings a question about reading your mailbox for replies and bounces, so follow-ups stop. If a CRM is connected, it says plainly that it won't be checked. Web research on the shortlisted companies and people starts on its own, with a heads-up; say "skip" and it stops. |
 | **Standard** | about 23 | Also checks the list against your CRM, mailbox and calendar (who you know, who a coworker owns, who opted out), asks about your team and customers with real names and counts, how long a lost deal keeps someone out, whether emails to people you already know end with the opt-out line, and sets your tone from samples and from emails of yours that got replies, if you have them. |
-| **Full** | about 25 | Everything in standard, plus the order of channels, reads replies to stop follow-ups (LinkedIn and an event app only with your yes for each), logs messages in your CRM, and asks how many days to leave between follow-ups. |
+| **Full** | about 25 | Everything in standard, plus the order of channels, logs messages in your CRM, and asks how many days to leave between follow-ups. |
 
 The counts are the setup questions after the level and the event, from walking the question tree for a
 seller who works alone and has a CRM, mailbox and calendar connected, and who has written nothing about themselves yet (standard and full ask for a line about you and what you know that buyers may not); a team, a CRM export, an event outside the English-speaking world, a job search or a list that's

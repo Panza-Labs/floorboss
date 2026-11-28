@@ -425,10 +425,10 @@ export function liftedHolds(entries, id) {
 // R1b: the index finds holds fast, but its silence is never taken as clear. With nothing found there, the other
 // events' own hold lines are read for this person (lib/ledger.mjs recipientCarried, as the last check does) before
 // anyone is drafted, given a card or listed. One that can't be read holds them.
-function confirmedHolds(c, ct, found) {
+function confirmedHolds(c, ct, found, lines = c.entries) {
   if (found.length || c.event.mock) return found;
   try {
-    const h = recipientCarried(join(c.paths.dir, 'ledger.jsonl'), { email: ct.email, emails: ct.emails || [], name: ct.name, company: ct.company }, liftedHolds(c.entries, ct.id));
+    const h = recipientCarried(join(c.paths.dir, 'ledger.jsonl'), { email: ct.email, emails: ct.emails || [], name: ct.name, company: ct.company }, liftedHolds(lines, ct.id));
     return h ? [{ rung: h.rung, says: h.says, event: h.event, base: h.says }] : [];
   } catch (e) {
     // Its own rung (S1): held as hold 1 is everywhere, but no lift and no decision ends it; the other file reading again does.
@@ -549,11 +549,21 @@ const rowHolds = (r, ownerIsUser) =>
     (r.meanings || []).some((m) => ['do_not_contact', 'hold', 'lost'].includes(m)) ||
     (!!r.owner && !(ownerIsUser || (() => false))(r.owner)));
 
+// The ledger lines pastHolds and liftedHolds read (hold_seen, hold_lifted), grouped by person in ledger order: read
+// once for everyone instead of the whole ledger for each person. Nothing in resolveAll's loop writes to the ledger.
+function holdLinesOf(entries) {
+  const by = new Map();
+  for (const e of entries || []) if (e.type === 'hold_seen' || e.type === 'hold_lifted') (by.get(e.id) || by.set(e.id, []).get(e.id)).push(e);
+  return (id) => by.get(id) || [];
+}
+
 export function resolveAll(c, contacts, inputs) {
   const resolved = {};
   const otherHolds = otherEventHolds(c);
   const carried = earlierMatches(c);
+  const holdLines = holdLinesOf(c.entries);
   for (const ct of contacts) {
+    const lines = holdLines(ct.id);
     const p = c.state.people[ct.id] || {};
     const own = p.matches || [];
     // The latest answer per record wins, and this event's own answer beats any carried one.
@@ -582,9 +592,9 @@ export function resolveAll(c, contacts, inputs) {
       notes: p.notes || [],
       crmPresent: !!inputs.crm,
       bounced: !!p.bounced,
-      pastHolds: pastHolds(c.entries, ct.id),
-      otherHolds: confirmedHolds(c, ct, otherHolds(ct)),
-      lifted: liftedHolds(c.entries, ct.id),
+      pastHolds: pastHolds(lines, ct.id),
+      otherHolds: confirmedHolds(c, ct, otherHolds(ct), lines),
+      lifted: liftedHolds(lines, ct.id),
       reachable: (x) => reachable(x, { ...c.settings, no_app: c.event.no_app }, x.channel)
     };
     resolved[ct.id] = resolve(ct, gatherEvidence(ct, inputs), ctx);

@@ -13,7 +13,7 @@ import { approvalHash, verifySend, readersOf, withFallbacks, userWordCounts, sen
 import { validateReceipts } from '../../../connectors/scripts/tasks.mjs';
 import { loadConfig, saveConfig } from '../../../../lib/config.mjs';
 import { earlierWith, writtenInApp, toOf, sendRoute, appLimitReached, whereAt, routeOf, wentBeforeAt } from './routes.mjs';
-import { syncReach } from './reach.mjs';
+import { syncReachCtx } from './reach.mjs';
 import { crmPending, lastSentTouch, ctxOf, led, sendingOn, idList, takenTest } from './context.mjs';
 import { draftFiles, savedDraft, readTodo, staleFor, followupDayOf } from './saved-drafts.mjs';
 import { rebuildOutbox, allOutboxCards } from './cards.mjs';
@@ -101,8 +101,7 @@ function stageable(c, { unattended = false, held = [] } = {}) {
 
 export function stageList(opts) {
   need(opts, 'event');
-  syncReach(opts.event, opts);
-  const c = ctxOf(opts.event, opts);
+  const { c } = syncReachCtx(opts.event, opts);
   const recipe = loadConfig().connectors?.stage_draft || null;
   // --unattended: only inside a scheduled run (its token names a ticket), never from an attended session.
   if (opts.unattended && !ticketByToken(process.env.FLOORBOSS_UNATTENDED))
@@ -202,8 +201,7 @@ function notUnclear(c, id, touch) {
 // replied, booked or said stop, its text is unchanged since approval, and (each_round) its round is approved.
 export function sendList(opts) {
   need(opts, 'event');
-  const changed = syncReach(opts.event, opts);
-  const c = ctxOf(opts.event, opts);
+  const { changed, c } = syncReachCtx(opts.event, opts);
   c.config = loadConfig();
   if (!sendingOn(c.settings)) throw new Error('Sending is off for this event: floorboss stages drafts for you to send. Turn it on in onboarding (sending).');
   const today = c.today;
@@ -240,6 +238,9 @@ export function sendList(opts) {
     for (const [rid, rt] of specs) led(c, { type: 'release_cleared', id: rid, touch: Number(rt), said: String(opts.said).slice(0, 200) });
     c.entries = readLedger(c.paths.ledger).entries;
   }
+  // The drafting list, read once (at its first use) for every message listed: nothing below writes it.
+  let todoRead = null;
+  const todoNow = () => (todoRead ||= { t: readTodo(c, null) }).t;
   for (const { file, id, t: tt } of draftFiles(c)) {
     const t = Number(tt);
     const st = c.state[id] || { sent: {}, touches: {} };
@@ -304,7 +305,7 @@ export function sendList(opts) {
     // With sending on, a first message goes only with its whole sequence approved: every planned follow-up in
     // todo is approved too (the gate approves them together; this holds if anything slipped past it).
     if (t === 1 && d.kind === 'message' && sendingOn(c.settings)) {
-      const planned = (readTodo(c, null)?.jobs || []).filter((x) => x.id === id && x.kind === 'message' && x.touch > 1);
+      const planned = (todoNow()?.jobs || []).filter((x) => x.id === id && x.kind === 'message' && x.touch > 1);
       // A follow-up the user dropped isn't part of the sequence any more.
       const open = planned
         .filter((x) => st.touches?.[x.touch]?.status !== 'dropped')

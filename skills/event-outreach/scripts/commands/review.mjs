@@ -101,9 +101,10 @@ export function verdict(opts, given = null) {
   };
 }
 
-export function criticBatch(opts) {
+// given: the event as ctxOf read it, for a caller writing several batches from one reading (flow next).
+export function criticBatch(opts, given = null) {
   need(opts, 'event', 'ids');
-  const c = ctxOf(opts.event, opts);
+  const c = given || ctxOf(opts.event, opts);
   const list = idList(opts.ids)
     .map(touchSpec)
     .map(({ id, touch }) => ({ id, touch, input: criticInput({ ...opts, id, touch }, c) }));

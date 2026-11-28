@@ -29,7 +29,8 @@ import { parseGap, gapWords } from '../../../../lib/spacing.mjs';
 import { TOUCHES_MIN, TOUCHES_MAX, suggestedTouchesFor, effectiveSettings } from '../../../../lib/config.mjs';
 import { approvedDays, gapNote } from './gap.mjs';
 import { savePeople } from './intake.mjs';
-import { crmOwners, config, answers, ledger, windowYes, cli, isNo, fileAnswer, writeWorkText, namedFile, pathOf, writeWork, listSourceOnly } from './helpers.mjs';
+import { crmOwners, config, answers, ledger, windowYes, cli, isNo, fileAnswer, writeWorkText, namedFile, pathOf, writeWork, listSourceOnly, strictYes } from './helpers.mjs';
+import { MAILBOX_REPLIES_OPTIONS } from '../../../../lib/offered.mjs';
 
 // What saving `to` as the user's CRM owner would change at each of the user's events (not the mock): who changes group,
 // approved unsent messages whose person becomes held (drop_off: any group the send check holds, HOLDING_GROUPS) or stops
@@ -513,8 +514,9 @@ export const TOOLS_SAVERS = {
     if (task === 'crm.lookup') return answers(c, { crm_choice: /export|csv|file/i.test(a) ? 'export' : 'none', crm_connect_failed: a.slice(0, 200) });
     if (task === 'crm.activity') return answers(c, { crm_activity: 'none', crm_activity_failed: a.slice(0, 200) });
     if (task === 'email.history') return answers(c, { mailbox_choice: 'no', mail_connect_failed: a.slice(0, 200) });
+    if (task === 'email.messages') return answers(c, { mailbox_replies: 'no', mail_connect_failed: a.slice(0, 200) });
     if (task === 'calendar.busy') return answers(c, { calendar_choice: 'no', calendar_connect_failed: a.slice(0, 200) });
-    throw new Error('task is crm.lookup, crm.activity, email.history or calendar.busy.');
+    throw new Error('task is crm.lookup, crm.activity, email.history, email.messages or calendar.busy.');
   },
   tools: (v, c) => {
     const o = typeof v === 'object' && v ? v : null;
@@ -733,6 +735,16 @@ export const TOOLS_SAVERS = {
     return answers(c, { lost_deals_asked: true });
   },
   mailbox_use: (v, c) => answers(c, { mailbox_choice: /(?:^y)|yes/i.test(String(v)) ? 'yes' : 'no' }),
+  // Reading the mailbox for replies and bounces, offered after a yes to sending email (onboarding-tree mailbox_replies).
+  // A yes connects the mailbox reader (email.messages) on the next step.
+  mailbox_replies: (v, c) => {
+    const t = String(typeof v === 'object' && v ? v.answer || v.said || '' : v).trim();
+    if (/^(?:no|nope|don'?t)\b|i'?ll (?:say|tell)|myself/i.test(t)) return answers(c, { mailbox_replies: 'no' });
+    // Strict, as the Codex auto-send yes (helpers strictYes): a plain yes or the offered yes ("sure, but not my work
+    // inbox" is asked again, never a yes that connects the mailbox reader).
+    if (strictYes(t, { options: [MAILBOX_REPLIES_OPTIONS[0]] })) return answers(c, { mailbox_replies: 'yes' });
+    throw new Error('Ask again: should floorboss read the mailbox for replies and bounces (yes), or will the user say who replied (no)? Nothing was saved.');
+  },
   known_contacts: (v, c) => {
     if (isNo(v)) return answers(c, { known_asked: true });
     const p = allowedPath(pathOf(v), { list: true });

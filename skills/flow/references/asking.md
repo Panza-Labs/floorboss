@@ -57,10 +57,10 @@ then ask whether they've read it. Nothing else happens until they say yes. Don't
 
 The first question after the scan. Show the three options as the plan words them (they're built from what
 the scan found), with "(recommended)" where it says so, and say the user can change it any time. Quick: the
-list, who they want to meet and what they offer, then drafts they send themselves; nothing connected is
-read, and if a CRM is connected the option says so in plain words (the shortlist card says it again).
+list, who they want to meet and what they offer, then drafts; nothing connected is used except for sending, if
+they turn it on, and if a CRM is connected the option says so in plain words (the shortlist card says it again).
 Standard: also reads the CRM, mailbox and calendar, asks about the team and customers with real counts, and
-sets the tone. Full: adds sending, reading replies and CRM logging. When they pick quick, say back what it assumes (the answer's `assumes`: working alone, no CRM or mailbox check, no writing samples, follow-ups spaced by how far off the event is); web research starts on its own, with a heads-up, and "skip" stops it. "More setup" or "standard setup" later,
+sets the tone. Full: adds the order of channels, the days between follow-ups and CRM logging. Sending is its own question at every level, and what reads replies comes with a yes to it: the mailbox for email replies and bounces (mailbox_replies), the browser for LinkedIn and the event app (inbox_read). The sending question says floorboss can't see replies only when nothing connected could read them. When they pick quick, say back what it assumes (the answer's `assumes`: working alone, no CRM or mailbox check, no writing samples, follow-ups spaced by how far off the event is); web research starts on its own, with a heads-up, and "skip" stops it. "More setup" or "standard setup" later,
 at any step, is saved with `flow answer --ask setup_level`; the questions that level adds come up next.
 
 ## Reference: sign-off and home city (about_you)
@@ -116,9 +116,15 @@ and ask only to confirm. Every repeated question, and every "you could have look
 
 1. **event**: "Which event is this for?" A name or a link. Look it up (WebSearch; while floorboss runs,
    WebFetch opens only event apps it knows and the event site the user names for the list) and confirm in one line:
-   name, city, dates, time zone, and the event's own app for meetings if its site names one ("GreenRift
+   name, city, dates, time zone, and the event's own app for meetings if the results name one ("GreenRift
    Forum, 18 to 20 Nov, Harbour Hall; it has GreenRift Meet. Right?"). Save the app in the same
    answer (`"app"`). Anything they say they're busy with (opening night, booth shifts) is for free time later.
+   Dates: take the next edition, the one that ends on or after today (one under way counts) (the ask names today's date). Search
+   with no year, or with this year and next, never a year you guess. Search results are the source at this step,
+   not the event's own site (it opens only once the list is named). Never say it already happened unless the
+   results show no later edition. Dates already over are refused; a past event is saved only when the user says
+   it is one on purpose (`"past": true`). If the results don't show the dates, ask the user for the dates and
+   city, or to paste the page's text.
 2. **goal**: who they want to meet and about how many meetings, in their words. With their own outbound
    skill, propose it from the skill's ICP and ask "this, or narrower for this event?". Classify what they're
    there for yourself (`goal_type`: selling, partnerships, hiring, job, networking, research); never ask it as
@@ -174,6 +180,11 @@ ask once whether floorboss may read replies in their browser. Each inbox is a se
 the app's inbox), and so is logging the replies it finds in their CRM. Say plainly that it only reads: it never
 types, clicks send or replies there. No is a fine answer: they're asked "has X replied?" before each follow-up
 instead, and the guard refuses those pages. Never open an inbox they didn't allow, not even to check one thing.
+
+**mailbox_replies** (after a yes to sending email, at every level, when a mailbox is connected and nothing reads
+it for replies yet): ask whether floorboss may read the mailbox for replies and bounces to what it sends. It only
+reads. A yes connects the mailbox reader (email.messages) on the next step. No is a fine answer: each follow-up
+then waits until they say who replied (or, with auto-send picked, the routine checks Gmail before each one).
 
 Email replies are read through the mailbox connection when it's connected. Each incoming message gets an
 intent (reply, a time, no thanks, stop, someone else to talk to, a cancelled meeting, out of office, bounce). A

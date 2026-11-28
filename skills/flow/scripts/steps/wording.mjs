@@ -64,7 +64,7 @@ const HELP_SECTIONS = {
     'crm_create_contacts',
     'crm_fill_blanks'
   ],
-  'reference-reading-replies': ['inbox_read'],
+  'reference-reading-replies': ['inbox_read', 'mailbox_replies'],
   'reference-the-attendee-list': ['browser', 'contact_details'],
   'reference-tone-and-style': [
     'drafting_mode',
@@ -89,7 +89,7 @@ export const helpFor = (id) => `${ASKING}#${Object.entries(HELP_SECTIONS).find((
 
 // How special questions are answered, for the asker.
 export const ANSWER_FORMAT = {
-  event: '{"name","city","start":"YYYY-MM-DD","end":"YYYY-MM-DD","zone":"Area/City","short_name"?,"app":"<the app on the event\'s site>"|null}',
+  event: '{"name","city","start":"YYYY-MM-DD","end":"YYYY-MM-DD","zone":"Area/City","short_name"?,"past"?:true (only when the user says it is a past event on purpose),"app":"<the app on the event\'s site>"|null}',
   goal: '{"goal":"<their words>","goal_type":"selling|partnerships|hiring|job|networking|research","meetings_wanted":<n or null>,"must_meet":["<anyone they name, with the company>"],"segments":[{"name":"<short>","who":"<roles and company types, from their words>","how":"<how to write to them>"?,"ask":"<20 minutes>"?}]} (propose the groups in the same question and save the ones they agree to)',
   setup_level: 'quick | standard | full',
   samples:

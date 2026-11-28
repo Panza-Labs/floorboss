@@ -17,6 +17,7 @@ import { effectiveSettings } from '../../../lib/config.mjs';
 import { contextFor } from '../../../lib/event.mjs';
 import { parseInsights } from './context-check.mjs';
 import { inventoryView } from '../../../lib/harness.mjs';
+import { todayKeyIn, systemZone } from '../../../lib/tz.mjs';
 
 export function onboardingState(slug = null) {
   const dir = dirname(configPath());
@@ -99,6 +100,9 @@ export function onboardingState(slug = null) {
     crmOwners,
     crmOwnerFlag,
     crmOwnerReading,
+    // Today's date (floorboss's clock, never the model's guess): the event step takes the next edition from it.
+    // A machine whose clock is UTC (a sandbox, a server) has no named zone: its day is the UTC day.
+    today: todayKeyIn(systemZone() || 'UTC', nowFrom({})),
     onboarding: { ...st, event: ev ? eventSlug : current },
     home: dir
   };

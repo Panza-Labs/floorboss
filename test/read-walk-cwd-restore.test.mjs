@@ -13,7 +13,7 @@ const PATHS = JSON.stringify(join(ROOT, 'lib', 'paths.mjs'));
 // the walk looks at derived/.
 function run(change) {
   const code = `
-    import fs, { mkdirSync, writeFileSync, mkdtempSync, renameSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+    import fs, { mkdirSync, writeFileSync, mkdtempSync, renameSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs';
     import { syncBuiltinESMExports } from 'node:module';
     import { join, resolve } from 'node:path';
     import { tmpdir } from 'node:os';
@@ -37,7 +37,9 @@ function run(change) {
     let later; try { readChecked(f); later = 'read'; } catch (e) { later = e.message; }
     let rel; try { rel = allowedPath('rec.json'); } catch (e) { rel = 'refused'; }
     process.stdout.write(JSON.stringify({ why, here, C0, D0, ROOT0, newAtName: (() => { try { return id(C); } catch { return null; } })(),
-      marker, listing, made, later, relInData: typeof rel === 'string' && resolve(rel).startsWith(H) }));`;
+      marker, listing, made, later, relInData: typeof rel === 'string' && resolve(rel).startsWith(H) }));
+    // This test's own folders, removed once it has looked.
+    rmSync(base, { recursive: true, force: true });`;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);

@@ -15,7 +15,10 @@ const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 function ahead() {
   const real = Date.now();
   const event = { name: 'Test Expo', city: 'Rotterdam', start: day(real + 20 * 864e5), end: day(real + 21 * 864e5), zone: 'Europe/Amsterdam' };
-  const { H, persona } = ftu6Flow({ event });
+  const { H, persona } = ftu6Flow();
+  // The persona's own event answer (ftu6Flow's argument only adds asks): dates still ahead on the moved clock, since
+  // 0.1.9 refuses an event whose dates are over.
+  persona.event = event;
   H.now = new Date(real + 7 * 864e5).toISOString();
   H.env.FLOORBOSS_NOW = H.now;
   return { H, persona };

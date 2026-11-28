@@ -87,6 +87,18 @@ const statOf = (p) => {
     return null;
   }
 };
+// Whether a file can be opened to read (opened and closed at once).
+const readable = (p) => {
+  let fd;
+  try {
+    fd = openSync(p, 'r');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+};
 const filesIn = (d, keep = () => true) => {
   try {
     return readdirSync(d, { withFileTypes: true })
@@ -189,10 +201,11 @@ export function pageInputs(dir, now = new Date()) {
   const file = (p) => {
     if (typeof p === 'string' && p) files[p] = statOf(p);
   };
-  // [size, time, 1 for another event's record]; sealed when the page is written (sealPageInputs).
+  // [size, time, 1 for another event's record]; sealed when the page is written (sealPageInputs). A record that can't be
+  // read (its permissions) is ['unreadable']: a change of permissions moves neither its size nor its time.
   const ledger = (p, elsewhere) => {
     const s = statOf(p);
-    ledgers[p] = s && typeof s[0] === 'number' ? [s[0], s[1], elsewhere ? 1 : 0] : null;
+    ledgers[p] = s && typeof s[0] === 'number' ? (readable(p) ? [s[0], s[1], elsewhere ? 1 : 0] : ['unreadable']) : null;
   };
   const ev = readJson(join(dir, 'event.json'), null);
   let cfg = {};
@@ -360,7 +373,8 @@ export function pageCurrent(paths, now = new Date(), { advance = false, retryFai
     if (!(k in lb)) return { current: false, why: k };
     const was = la[k];
     const is = lb[k];
-    if (!was || !is) {
+    // Absent, or unreadable, then or now: current only if it was so then and is so now.
+    if (!was || !is || typeof was[0] !== 'number' || typeof is[0] !== 'number') {
       if (JSON.stringify(was) === JSON.stringify(is)) continue;
       return { current: false, why: k };
     }

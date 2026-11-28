@@ -284,7 +284,7 @@ const workersOk = workers.join() === 'lib/watchdog.mjs,scripts/scheduled.mjs';
 say(workersOk, "a worker thread is used only for the scheduled launcher's time limit", workersOk ? '' : workers.join('\n'));
 // Every file call is synchronous: a read (lib/paths.mjs readChecked) stands in other folders while it runs, and an
 // asynchronous call in flight would resolve a relative name in one of them. No fs/promises, no whole-module fs import
-// (fs.readFile(…) through it), and from node:fs only the Sync calls and its constants.
+// (fs.readFile(…) through it), and from node:fs only the Sync calls and its constants, imported or passed on (export … from).
 const FS_FROM = /from\s*['"](?:node:)?fs(?:\/promises)?['"]|import\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)/;
 const asyncFs = code
   .filter((f) => /^(lib|skills|scripts|hooks)\//.test(f))
@@ -293,8 +293,9 @@ const asyncFs = code
     if (!FS_FROM.test(t)) return [];
     const why = [];
     if (/['"](?:node:)?fs\/promises['"]|\bpromises\s+as\b|\.promises\b/.test(t)) why.push('fs/promises');
-    if (/import\s*\(\s*['"](?:node:)?fs['"]\s*\)|import\s+(?:\*\s*as\s+)?\w+\s*(?:,\s*\{[^}]*\})?\s*from\s*['"](?:node:)?fs['"]/.test(t)) why.push('the whole fs module');
-    for (const m of t.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"](?:node:)?fs['"]/g))
+    // A pass-on (export … from) counts as an import: it hands another file what it names.
+    if (/import\s*\(\s*['"](?:node:)?fs['"]\s*\)|import\s+(?:\*\s*as\s+)?\w+\s*(?:,\s*\{[^}]*\})?\s*from\s*['"](?:node:)?fs['"]|export\s*\*\s*(?:as\s+\w+\s*)?from\s*['"](?:node:)?fs['"]/.test(t)) why.push('the whole fs module');
+    for (const m of t.matchAll(/(?:import|export)\s*\{([^}]*)\}\s*from\s*['"](?:node:)?fs['"]/g))
       for (const name of m[1].split(',').map((x) => x.trim().split(/\s+as\s+/)[0]).filter(Boolean))
         if (!/Sync$/.test(name) && name !== 'constants') why.push(name);
     return why.length ? [`${f}: ${[...new Set(why)].join(', ')}`] : [];

@@ -2,7 +2,7 @@
 // Copyright 2026 Potrero Ventures LLC
 // SPDX-License-Identifier: Apache-2.0
 // Setup helpers: disclaimer acknowledgement, settings, context profiles and the context check.
-import { switchEvent, writeAnswers, EVENT_SETTINGS, EVENT_DEFAULTS, isMockEvent, mockTarget } from '../../../lib/scope.mjs';
+import { switchEvent, writeAnswers, EVENT_ANSWERS, EVENT_SETTINGS, EVENT_DEFAULTS, isMockEvent, mockTarget } from '../../../lib/scope.mjs';
 import { existsSync, cpSync, readFileSync, readdirSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -340,6 +340,8 @@ function onboarding(opts) {
   if (opts.forget) {
     for (const k of String(opts.forget).split(',')) {
       delete (mock ? state.events?.[mock]?.answers : state.answers)?.[k.trim()];
+      // An event answer (this event's auto-send yes or no) is kept under the current event: forgotten there too.
+      if (!mock && EVENT_ANSWERS.has(k.trim()) && state.event) delete state.events?.[state.event]?.answers?.[k.trim()];
     }
     writeJson(path, state);
   }
@@ -390,6 +392,12 @@ function onboarding(opts) {
       'crm_verify_missed',
       'crm_verify_other',
       'material_source',
+      // This event's yes or no to auto-send when the setup yes was given at another event (flow steps/approval.mjs).
+      'autosend_again',
+      'autosend_again_said',
+      'autosend_again_for',
+      // The stamp of one setup auto-send yes (flow savers/profile.mjs autosendYes).
+      'autosend_said_at',
       ...Object.values(ALIAS),
       ...NODES.flatMap((n) =>
         [

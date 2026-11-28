@@ -18,9 +18,10 @@ import { rebuildOutbox } from './cards.mjs';
 
 // A refusal ends with a hint for Claude (can_interpret, and the people by ID): it may work out what the user meant and
 // send that back as an interpreted answer, which is always shown to the user for a yes.
-export function gate(opts) {
+// given: the event as ctxOf read it, for a caller that has just read it (flow next's pending check).
+export function gate(opts, given = null) {
   try {
-    return gateAnswer(opts);
+    return gateAnswer(opts, given);
   } catch (e) {
     if (!opts.interpreted && typeof opts.answers === 'string' && opts.answers.trim()) {
       try {
@@ -158,7 +159,8 @@ export function planApproval(c, t, { approve, named = new Set(), dropTouch = [],
 
 // approvable --event <slug>: what "approve all" would approve now, and what it would refuse and why, by the gate's own
 // rule (planApproval). The flow offers only the first at its approval and names the second as held, with what to say.
-export function approvable(opts) {
+// given: as for gate.
+export function approvable(opts, given = null) {
   need(opts, 'event');
   // floorboss's own tests only (FLOORBOSS_TEST=1): the check fails (FLOORBOSS_FAIL_APPROVABLE=error) or answers
   // something that isn't its answer (=garbage), as a broken or renamed command would.
@@ -167,7 +169,7 @@ export function approvable(opts) {
     process.stdout.write('not json\n');
     process.exit(0);
   }
-  const c = ctxOf(opts.event, opts);
+  const c = given || ctxOf(opts.event, opts);
   const t = readTodo(c, null);
   if (!t) return { offer: [], refused: [] };
   const plan = planApproval(c, t, { approve: new Set(t.jobs.map((j) => j.id)) });
@@ -188,11 +190,11 @@ export function approvable(opts) {
   };
 }
 
-function gateAnswer(opts) {
+function gateAnswer(opts, given = null) {
   need(opts, 'event');
   let c;
   try {
-    c = ctxOf(opts.event, opts);
+    c = given || ctxOf(opts.event, opts);
   } catch (e) {
     // No list loaded: no reading can be waiting either.
     if (opts['agree-only']) throw new Error(agreeOnly(opts, null));

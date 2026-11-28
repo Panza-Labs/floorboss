@@ -7,7 +7,9 @@ import { readJson, writeJson } from '../../../../lib/jsonio.mjs';
 import { asRule } from '../../../event-outreach/scripts/sameness.mjs';
 import { plural } from '../../../../lib/plural.mjs';
 import { sessionRun } from '../../../../lib/scope.mjs';
-import { mtime, step, node, cli, SKIP_REVIEW_HINT, handSend } from './shared.mjs';
+import { mtime, step, node, cliHere, SKIP_REVIEW_HINT, handSend } from './shared.mjs';
+import { criticBatch } from '../../../event-outreach/scripts/commands/review.mjs';
+import { ctxOf } from '../../../event-outreach/scripts/commands/context.mjs';
 import { rewrittenSince, countFails, failCounts, draftFormat, ratingsCarry } from './counts.mjs';
 import { readdressed } from '../review.mjs';
 
@@ -239,6 +241,10 @@ export function draftSteps(x) {
     // parallel (one message), pasting each file whole, then records each verdict.
     const jobOf = (k) => needCritic.find((j) => `${j.id}:${j.touch}` === k);
     const batches = criticBatches(e, needCritic, touchOf);
+    // Each batch file is written here, in this process, from one reading of the event, instead of one node per batch
+    // reading it all again: what a batch writes (its file in work/, ctxOf's derived files, the same each time) is
+    // nothing the next batch's reading reads.
+    let batchCtx = null;
     const agents = batches.map(({ n, ids: b, fresh }) => {
       // In the event's work folder: a script's --out writes nowhere else.
       const file = join(e.paths.work, `critic-batch-${n}.json`);
@@ -246,7 +252,9 @@ export function draftSteps(x) {
       // A batch numbered now (not kept from before) starts with no reply: one left from an earlier batch with this
       // number is removed, so it can't be read as this batch's critic's.
       if (fresh) removeFile(reply);
-      cli('event-outreach', ['critic-batch', '--event', e.event.slug, '--ids', b.join(','), '--compact', '--out', file], c);
+      cliHere('event-outreach', ['critic-batch', '--event', e.event.slug, '--ids', b.join(','), '--compact', '--out', file], c.now, (opts) =>
+        criticBatch(opts, (batchCtx ||= ctxOf(opts.event, opts)))
+      );
       return {
         name: 'floorboss:outreach-critic',
         input_file: file,

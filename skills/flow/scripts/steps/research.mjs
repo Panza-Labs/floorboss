@@ -6,8 +6,12 @@ import { join } from 'node:path';
 import { readJson } from '../../../../lib/jsonio.mjs';
 import { companySlug } from '../../../../lib/normalize.mjs';
 import { plural } from '../../../../lib/plural.mjs';
-import { cli, step, node, handSend } from './shared.mjs';
+import { cli, cliHere, step, node, handSend } from './shared.mjs';
+import { plan as researchPlan, companyPlan } from '../../../attendee-research/scripts/plans.mjs';
 import { earlierLine } from './counts.mjs';
+
+// A command's answer as it would come back from its own process (as JSON).
+const here = (out) => JSON.parse(JSON.stringify(out));
 
 // Hand-send's people research, never asked: everyone up to 20, else the top 20.
 const handSendScale = (n) => (n > 20 ? { scale: 'top', n: 20 } : { scale: 'all', n });
@@ -16,7 +20,10 @@ const handSendScale = (n) => (n > 20 ? { scale: 'top', n: 20 } : { scale: 'all',
 export function researchSteps(x) {
   const { c, cfg, mock, e } = x;
   // Company briefs come first, for every shortlisted company: a draft's angle is built from them.
-  const companies = cli('attendee-research', ['company-plan', '--event', e.event.slug], c);
+  // Run here (no new node): it reads the shortlist and writes nothing, except the mock event's canned briefs, which
+  // still go through the command (a command that writes keeps its outbox page in step as it ends).
+  const companyArgs = ['company-plan', '--event', e.event.slug];
+  const companies = e.event.mock ? cli('attendee-research', companyArgs, c) : here(cliHere('attendee-research', companyArgs, c.now, companyPlan));
   const quick = c.ob.ans.setup_level === 'quick';
   if (companies.to_brief?.length) {
     const todo = companies.companies.filter((x) => !x.has_brief);
@@ -103,10 +110,9 @@ export function researchSteps(x) {
   // The people are researched without a question (any level), all of them up to 20, else the top 20.
   const scale = !e.state.answered.research_scale ? (mock ? 'none' : handSendScale(shortN).scale) : e.state.answered.research_scale.value;
   if (scale !== 'none') {
-    const plan = cli(
-      'attendee-research',
-      ['plan', '--event', e.event.slug, '--scale', scale === 'top' ? 'top' : 'all', ...(scale === 'top' ? ['--n', String(topN)] : [])],
-      c
+    // Run here too: it only reads.
+    const plan = here(
+      cliHere('attendee-research', ['plan', '--event', e.event.slug, '--scale', scale === 'top' ? 'top' : 'all', ...(scale === 'top' ? ['--n', String(topN)] : [])], c.now, researchPlan)
     );
     const todo = (plan.to_research || []).filter((p) => !existsSync(join(e.paths.dir, 'profiles', `${p.id}.md`)));
     const unaskedPeople = !e.state.answered.research_scale;

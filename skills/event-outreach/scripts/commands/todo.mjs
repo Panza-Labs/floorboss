@@ -19,8 +19,8 @@ import { touchBefore, linkedInAt } from '../../../../lib/route.mjs';
 import { assignStructures, factSources, STRUCTURES, openingOf, OPENINGS, warmReader, FROM_RELATIONSHIP } from '../structures.mjs';
 import { sessionRun } from '../../../../lib/scope.mjs';
 import { whereAt, writtenInApp, routeOf, whereMoved, messageFields, channelChangeNote } from './routes.mjs';
-import { syncReach } from './reach.mjs';
-import { ctxOf, skillsOf, takenTest, isOut, lastSentTouch, segmentInfo, knownReader, sameSlots, labelOf, wholeSequence } from './context.mjs';
+import { syncReachCtx } from './reach.mjs';
+import { skillsOf, takenTest, isOut, lastSentTouch, segmentInfo, knownReader, sameSlots, labelOf, wholeSequence } from './context.mjs';
 import { readTodo, staleFor, savedDraft, draftFile, ledgerTouch, criticFails, earlierDraft, resolveInsight, touchBatch, followupDayOf, firstNow } from './saved-drafts.mjs';
 
 // The must-follow drafting rules (from skills/event-outreach/SKILL.md), at the top of the todo file the drafting
@@ -100,8 +100,7 @@ const CRITIC_HELD = "failed the critic twice: don't draft it again; the user edi
 export function todo(opts) {
   need(opts, 'event');
   // A choice of channels changed since (even by hand in the settings): what it moved is taken back first.
-  const changed = syncReach(opts.event, opts);
-  const c = ctxOf(opts.event, opts);
+  const { changed, c } = syncReachCtx(opts.event, opts);
   // Over, or its dates can't be read (the context's day state, read from event.json as it is: the guard's answer): an
   // empty todo, written down with the ledger's length, so the flow doesn't ask for it again and again.
   if (stateOf(c).state !== 'ok') {

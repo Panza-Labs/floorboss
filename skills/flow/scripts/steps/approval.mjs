@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Phase 7 of nextStep.
 import { join } from 'node:path';
+import { AUTOSEND_AGAIN_OPTIONS } from '../../../../lib/offered.mjs';
 import { readJson } from '../../../../lib/jsonio.mjs';
 import { plural } from '../../../../lib/plural.mjs';
 import { routineStopWords } from '../../../../lib/autosend/routine.mjs';
 import { readback } from '../../../../lib/autosend/approval.mjs';
-import { step, node, pendingLine, pendingAsk, handSend, cli } from './shared.mjs';
+import { step, node, pendingLine, pendingAsk, handSend, cli, cliHere, outreachCtx } from './shared.mjs';
+import { approvable } from '../../../event-outreach/scripts/commands/approval.mjs';
 import { sessionRun } from '../../../../lib/scope.mjs';
 import { wholeSequence } from '../../../event-outreach/scripts/commands/context.mjs';
 import { systemZone, zonedToUtc, wallParts, todayKeyIn, parseDateKey } from '../../../../lib/tz.mjs';
@@ -106,15 +108,96 @@ export function heldLines({ refused, offered, candidates, nameOf, whole }) {
   }
   for (const [why, ids] of blocked) {
     const names = ids.map(nameOf);
-    // Everyone it holds is named: by name up to four, and by name and ID beyond (no one is left as "and 2 more").
-    if (ids.length > 4) {
+    // Everyone it holds is named, by name and ID (no one is left as "and 2 more"), so the user can say who to drop.
+    if (ids.length > 1) {
       lines.push(`floorboss can't write to ${ids.length} people now, ${list(ids.map((id, i) => `${names[i]} (${id})`))}: ${why}.`);
       continue;
     }
-    const who = ids.length === 1 ? `${names[0]} (${ids[0]}) now` : `${ids.length} people now (${list(names)})`;
-    lines.push(`floorboss can't write to ${who}: ${why}.`);
+    lines.push(`floorboss can't write to ${names[0]} (${ids[0]}) now: ${why}.`);
   }
   return { lines, problem: lines.length > 0 };
+}
+
+// Turning auto-send on from the setup answer, before the approval, so the one approval covers whole sequences.
+// The setup yes (autosend_said) turns it on only at the event it was given at: autosend_said_event names it, and the
+// stamp of that one yes (autosend_said_at) is in that event's own folder (a folder made again under the same name has
+// none). At any other event, and for a yes saved before the stamp existed, the user is asked first (autosend_again).
+// That answer holds only for the yes it answered (autosend_again_for): a new setup yes asks again, a yes or a no alike.
+// Their yes turns it on here with their own words and the same pick as before; a no leaves it off for this event.
+// Null when there is nothing to turn on.
+// The same file as savers/helpers.mjs AUTOSEND_YES_FILE.
+const YES_FILE = 'autosend-yes.json';
+// What the setup answer was, in Claude Code (setup_pick, the final choice's default) or Codex (from Gmail).
+export function setupPickWords(pick) {
+  if (handSend()) return { did: 'have floorboss send your approved emails from your Gmail', ask: "Send this event's approved emails from your Gmail too, like last time?" };
+  if (pick === 'drafts') return { did: 'have your approved follow-ups put in your Gmail drafts', ask: "Do the same for this event's approved follow-ups, like last time?" };
+  if (pick === 'self') return { did: 'send your approved follow-ups yourself', ask: 'Set this event up the same way, like last time?' };
+  return { did: 'send your approved emails automatically', ask: "Send this event's approved emails automatically too, like last time?" };
+}
+export function autosendSetupStep({ c, e, needApprove }) {
+  const ans = c.ob?.ans || {};
+  const sendSaid = ans.autosend_said;
+  if (!sendSaid || e.event?.autosend || !needApprove.length) return null;
+  const slug = e.event.slug;
+  const stamp = ans.autosend_said_at || null;
+  // A damaged file (not JSON, a folder of that name, unreadable) is no stamp: asked, never turned on, never a crash.
+  let folderStamp = null;
+  try {
+    folderStamp = e.paths?.dir ? readJson(join(e.paths.dir, YES_FILE), null)?.at || null : null;
+  } catch {
+    folderStamp = null;
+  }
+  if (typeof folderStamp !== 'string') folderStamp = null;
+  const here = !!stamp && ans.autosend_said_event === slug && folderStamp === stamp;
+  const mine = !!stamp && ans.autosend_again_for === stamp ? ans.autosend_again : null;
+  if (!here && mine !== 'yes') {
+    if (mine === 'no') return null;
+    const w = setupPickWords(ans.setup_pick);
+    return step('autosend_again', 'Auto-send was chosen at another event: this event asks first, before it turns on.', {
+      ask: {
+        id: 'autosend_again',
+        question: `At your last event you chose to ${w.did}. ${w.ask}`,
+        options: [...AUTOSEND_AGAIN_OPTIONS],
+        answer_format: '"yes, like last time" | "no"'
+      }
+    });
+  }
+  const said = here ? String(sendSaid) : String(ans.autosend_again_said || 'yes');
+  // Codex: the user said yes to sending from their Gmail at setup ("autosend_said"): auto-send in drafts mode is turned on
+  // here, before the approval, so the one approval covers whole sequences. Their Gmail address is asked once.
+  if (handSend()) {
+    const own = e.event?.autosend_own || c.cfg?.own_email || null;
+    if (!own)
+      return step('autosend_own', 'You asked floorboss to send from your Gmail. It needs the address of that Gmail account.', {
+        ask: {
+          id: 'send_setup',
+          question: 'Which Gmail address should floorboss send from? (The account you use with ChatGPT or Codex.)',
+          answer_format: 'the address, e.g. "you@example.com"'
+        }
+      });
+    return step('autosend_on', 'You asked floorboss to send your approved emails from your Gmail: turning auto-send on (Gmail drafts) before the approval.', {
+      run: node('autosend', 'on', '--event', slug, '--said', said, '--own', own, '--mode', 'drafts'),
+      help: '.agents/skills/floorboss/SKILL.md'
+    });
+  }
+  // Claude Code: "Automatically" at the follow-up question (onboarding-tree followups_mode) turns auto-send on through a
+  // daily Claude routine before the approval, from the address the send setup saved. Without one, the user is asked
+  // for it at the final approval as before (skills/flow/SKILL.md "Turning it on").
+  const ownCc = c.cfg?.own_email || null;
+  const setupPick = ['auto', 'drafts', 'self'].includes(ans.setup_pick) ? ans.setup_pick : 'auto';
+  // No address saved: asked here, never a silent fall back to sending from the session.
+  if (!ownCc)
+    return step('autosend_own', 'The final choice needs the Gmail address your follow-ups go from.', {
+      ask: {
+        id: 'send_setup',
+        question: 'Which Gmail address do you send from? floorboss needs it before your final choice: the daily routine checks it sends from that account.',
+        answer_format: 'the address, e.g. "you@example.com"'
+      }
+    });
+  return step('autosend_on', 'Turning auto-send on (a daily routine in your Claude account) before the approval, so the final choice comes after it.', {
+    run: node('autosend', 'on', '--event', slug, '--said', said, '--own', ownCc, '--setup-pick', setupPick),
+    help: 'skills/flow/SKILL.md'
+  });
 }
 
 // Approval: drafts that are stuck, what the user should know before approving, and the approval itself.
@@ -186,7 +269,13 @@ export function approvalSteps(x) {
     checkFailed = null;
   if (candidates.length) {
     try {
-      gateSays = cli('event-outreach', ['approvable', '--event', e.event.slug], c);
+      // Run here, from one reading of the event the approval's pending check reuses (outreachCtx). floorboss's own
+      // tests that make the check fail or answer garbage (FLOORBOSS_FAIL_APPROVABLE) still run it as a command.
+      const args = ['approvable', '--event', e.event.slug];
+      gateSays =
+        process.env.FLOORBOSS_TEST === '1' && process.env.FLOORBOSS_FAIL_APPROVABLE
+          ? cli('event-outreach', args, c)
+          : JSON.parse(JSON.stringify(cliHere('event-outreach', args, c.now, (opts) => approvable(opts, outreachCtx(e, opts)))));
     } catch (err) {
       checkFailed = String(err?.message || err).slice(0, 200);
     }
@@ -224,44 +313,8 @@ export function approvalSteps(x) {
             : {})
         }
       : {};
-  // Codex: the user said yes to sending from their Gmail at setup ("autosend_said"): auto-send in drafts mode is turned on
-  // here, before the approval, so the one approval covers whole sequences. Their Gmail address is asked once.
-  const sendSaid = c.ob?.ans?.autosend_said;
-  if (handSend() && sendSaid && !e.event?.autosend && needApprove.length) {
-    const own = e.event?.autosend_own || c.cfg?.own_email || null;
-    if (!own)
-      return step('autosend_own', 'You asked floorboss to send from your Gmail. It needs the address of that Gmail account.', {
-        ask: {
-          id: 'send_setup',
-          question: 'Which Gmail address should floorboss send from? (The account you use with ChatGPT or Codex.)',
-          answer_format: 'the address, e.g. "you@example.com"'
-        }
-      });
-    return step('autosend_on', 'You asked floorboss to send your approved emails from your Gmail: turning auto-send on (Gmail drafts) before the approval.', {
-      run: node('autosend', 'on', '--event', e.event.slug, '--said', String(sendSaid), '--own', own, '--mode', 'drafts'),
-      help: '.agents/skills/floorboss/SKILL.md'
-    });
-  }
-  // Claude Code: "Automatically" at the follow-up question (onboarding-tree followups_mode) turns auto-send on through a
-  // daily Claude routine before the approval, from the address the send setup saved. Without one, the user is asked
-  // for it at the final approval as before (skills/flow/SKILL.md "Turning it on").
-  const ownCc = c.cfg?.own_email || null;
-  const setupPick = ['auto', 'drafts', 'self'].includes(c.ob?.ans?.setup_pick) ? c.ob.ans.setup_pick : 'auto';
-  if (!handSend() && sendSaid && !e.event?.autosend && needApprove.length) {
-    // No address saved: asked here, never a silent fall back to sending from the session.
-    if (!ownCc)
-      return step('autosend_own', 'The final choice needs the Gmail address your follow-ups go from.', {
-        ask: {
-          id: 'send_setup',
-          question: 'Which Gmail address do you send from? floorboss needs it before your final choice: the daily routine checks it sends from that account.',
-          answer_format: 'the address, e.g. "you@example.com"'
-        }
-      });
-    return step('autosend_on', 'Turning auto-send on (a daily routine in your Claude account) before the approval, so the final choice comes after it.', {
-      run: node('autosend', 'on', '--event', e.event.slug, '--said', String(sendSaid), '--own', ownCc, '--setup-pick', setupPick),
-      help: 'skills/flow/SKILL.md'
-    });
-  }
+  const turnOn = autosendSetupStep({ c, e, needApprove });
+  if (turnOn) return turnOn;
   // Codex auto-send sends through one daily ChatGPT task the user creates: right after auto-send is turned on, the steps
   // to create it, then the user's word that it exists ("not yet" is asked again another day).
   const dtAns = e.state.answered.daily_task;

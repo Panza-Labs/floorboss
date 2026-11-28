@@ -11,7 +11,7 @@ import { rebuildOutbox } from './cards.mjs';
 import { plural } from '../../../../lib/plural.mjs';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { readJson, writeJson } from '../../../../lib/jsonio.mjs';
+import { readJson, writeJson, writeCount } from '../../../../lib/jsonio.mjs';
 import { eventDir } from '../../../../lib/paths.mjs';
 
 // The choice the event's approvals were last checked against (derived/reach-seen.json).
@@ -20,11 +20,13 @@ const same = (a, b) => (a == null && b == null) || (Array.isArray(a) && Array.is
 
 // Run where the route is read (todo, send-list, stage-list): a choice changed since the last check, by the answer or
 // by a hand edit of the settings, takes back what it moved, as reach-changed does. Returns its line, or null.
-export function syncReach(slug, opts = {}) {
+// given: the event as ctxOf just read it (null: that reading failed), so the caller's own reading is the one this reads.
+export function syncReach(slug, opts = {}, given) {
   const f = seenFile(slug);
   let now;
   try {
-    now = ctxOf(slug, opts).settings.reach ?? null;
+    if (given === null) return null;
+    now = (given || ctxOf(slug, opts)).settings.reach ?? null;
   } catch {
     return null;
   }
@@ -37,6 +39,20 @@ export function syncReach(slug, opts = {}) {
   const seen = readJson(f, {})?.reach ?? null;
   if (same(seen, now)) return null;
   return reachChanged({ ...opts, event: slug, before: JSON.stringify(seen) }).line;
+}
+
+// syncReach, then the event as ctxOf reads it: one reading for both when the reach check wrote nothing (it took nothing
+// back); read again after anything it wrote. A reading that fails is tried again by the caller's, which says why.
+export function syncReachCtx(slug, opts = {}) {
+  let c = null;
+  try {
+    c = ctxOf(slug, opts);
+  } catch {
+    c = null;
+  }
+  const w0 = writeCount();
+  const changed = syncReach(slug, opts, c);
+  return { changed, c: c && writeCount() === w0 ? c : ctxOf(slug, opts) };
 }
 
 export function reachChanged(opts) {
