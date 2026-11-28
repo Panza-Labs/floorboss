@@ -30,7 +30,7 @@ const draftCallId = (tool_name, tool_input) => {
 };
 const guard = (H, tool_name, tool_input, opts) => hook(H, { tool_name, tool_input, session_id: opts?.session, ...draftCallId(tool_name, tool_input) }, opts);
 const file = (H, data) => { const f = join(H.dir, `f${Math.random().toString(36).slice(2)}.json`); writeFileSync(f, JSON.stringify(data)); return f; };
-const lock = (H, o = {}) => writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: new Date().toISOString(), ...o }));
+const lock = (H, o = {}) => writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: new Date().toISOString(), ...o }));
 const RUN = { active: true, until: '2026-10-30T12:00:00.000Z' };
 // A run in the session that ran floorboss (the file-tool limits hold there only).
 const MINE = { ...RUN, session: true };
@@ -173,7 +173,7 @@ function browserWindow() {
   triage(H); draftApprove(H);
   const list = cli(H, 'event-outreach', ['send-list', '--event', H.slug]);
   const [item] = JSON.parse(readFileSync(list.browser_file, 'utf8'));
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: NOW }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: NOW }));
   cli(H, 'event-outreach', ['browser-send', '--event', H.slug, '--said', 'go ahead, send them in Grip']);
   return { H, item };
 }
@@ -227,6 +227,8 @@ test('run lock: bound to the session running floorboss; run-end keeps it for tha
   assert.equal(floorbossScriptCall(`node "${ROOT}/skills/flow/scripts/cli.mjs" next --event x`).sub, 'next');
   assert.equal(floorbossScriptCall('ls -la'), null);
   hook(H, { tool_name: 'Bash', session_id: 'sess-a', tool_input: { command: `node "${ROOT}/skills/flow/scripts/cli.mjs" next --event ${H.slug}` } });
+  // (0.1.8 review round 3: the run lock is tied to a session once its floorboss call ran, at PostToolUse, not when it was let through.)
+  hook(H, { hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 'sess-a', tool_input: { command: `node "${ROOT}/skills/flow/scripts/cli.mjs" next --event ${H.slug}` }, tool_response: { stdout: '{}' } }, { args: ['post'] });
   cli(H, 'flow', ['next', '--event', H.slug]);
   assert.ok(JSON.parse(readFileSync(join(H.HOME, 'active.json'), 'utf8')).sessions['sess-a'], 'the session is named in the lock');
   cli(H, 'connectors', ['run-end']);

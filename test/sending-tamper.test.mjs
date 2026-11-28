@@ -78,7 +78,7 @@ test('a stop recorded after the list was made blocks the send; a receipt can\'t 
 
 test('a forged browser window and a test send to someone else are refused', () => {
   const { H } = ready({ channels: ['email', 'app'], followups: 'scheduled' });
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: new Date().toISOString() }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: new Date().toISOString() }));
   writeFileSync(join(H.HOME, 'browser-send.json'), JSON.stringify({ event: H.slug, ids: ['c001:1'], until: '2099-01-01T00:00:00Z' }));
   // A click in the browser (not a script tool, which is always refused): the window file alone, with no window the
   // user opened in the ledger, lets nothing through.

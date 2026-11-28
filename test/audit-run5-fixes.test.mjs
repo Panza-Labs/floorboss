@@ -37,7 +37,7 @@ const sentMark = (H, id, touch, extra = {}, now = NOW) => add(H, { type: 'sent',
 // A window already opened, its first call allowed.
 function openWin(H, now = NOW, list = true) {
   if (list) listAt(H, now);
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: now }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: now }));
   cli(H, 'event-outreach', ['browser-send', '--event', H.slug, '--said', 'go ahead, send them in Grip'], now);
   guard(H, 'mcp__claude-in-chrome__computer', { action: 'left_click', coordinate: [1, 1] }, now);
   post(H, 'mcp__claude-in-chrome__computer', { action: 'left_click', coordinate: [1, 1] }, now);
@@ -138,7 +138,7 @@ test('a window for app notes opens only the app; LinkedIn needs a LinkedIn note 
   assert.ok(!existsSync(join(lin.dir, 'derived', 'browser-send-list.json')) || !browserList(lin).some((x) => x.where === 'LinkedIn'));
   // With an old linkedin_ack still in the settings, no send window opens for LinkedIn, and the guard refuses typing in
   // the browser during the run.
-  writeFileSync(join(lin.HOME, 'active.json'), JSON.stringify({ at: NOW }));
+  writeFileSync(join(lin.HOME, 'active.json'), JSON.stringify({ v: 2, at: NOW }));
   assert.match(cli(lin, 'event-outreach', ['browser-send', '--event', lin.slug, '--said', 'go ahead, send them on LinkedIn']).ERROR || '', /Nothing approved to send in the browser/);
   assert.equal(type(lin, 'Hi Ana').status, 2, 'nothing is typed on LinkedIn');
 });

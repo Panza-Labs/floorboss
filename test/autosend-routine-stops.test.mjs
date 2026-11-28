@@ -43,7 +43,7 @@ function routineWorld({ people = [ANA, BO], touches = 3 } = {}) {
 const heldNow = (w, id, touch) => routineHeld(eventJson(w.evDir), readEvent(w.evDir).entries, id, touch);
 const hold = (HOME, session = 'sess-run') => {
   const t = new Date().toISOString();
-  writeFileSync(join(HOME, 'active.json'), JSON.stringify({ at: t, sessions: { [session]: t } }));
+  writeFileSync(join(HOME, 'active.json'), JSON.stringify({ v: 2, at: t, sessions: { [session]: t } }));
 };
 const hook = (HOME, input, args = []) =>
   spawnSync('node', [join(ROOT, 'hooks/guard.mjs'), ...args], { input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'sess-run', tool_use_id: `toolu_${Math.random().toString(36).slice(2)}`, ...input }), env: envFor(HOME, { claude: true }), encoding: 'utf8' });
@@ -114,7 +114,12 @@ test('guard: delete_draft only for a draft it saw made, whose yes was stopped, w
     assert.equal(decision(r), null, why);
   }
   assert.equal(del({ draftId: 'r02' }, { agent_id: 'sub-1' }).status, 2, 'a subagent');
-  assert.equal(del({ draftId: 'r02' }, { session_id: 'sess-other' }).status, 2, 'another session while the run is held');
+  // (0.1.8: another session isn't held by this run: the guard makes no decision there, so Claude Code's own prompt applies.)
+  {
+    const other = del({ draftId: 'r02' }, { session_id: 'sess-other' });
+    assert.equal(other.status, 0, 'another session while the run is held');
+    assert.equal(decision(other), null, 'no decision from the guard in another session');
+  }
   // A draft the guard never saw made (no call_result), though stopped: refused.
   const w2 = routineWorld();
   const lines = ledgerLines(w2.evDir).filter((e) => !(e.type === 'call_result' && e.draft_id === 'r02'));

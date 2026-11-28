@@ -84,7 +84,7 @@ test('C4: a browser window asks the user at its first call, and only then lets c
   const H = setup({ attendees: 'Name,Title,Company,Email\nAna Berg,COO,Acme,\n', event: { app_name: 'Grip' }, settings: { sending: { channels: ['app'], followups: 'scheduled' }, app_note_times: 'in_app', app_note_event_name: false, app_note_optout: false } });
   triage(H); draftApprove(H);
   cli(H, 'event-outreach', ['send-list', '--event', H.slug]);
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: NOW }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: NOW }));
   cli(H, 'event-outreach', ['browser-send', '--event', H.slug, '--said', 'go ahead, send them in Grip']);
   const click = { tool_name: 'mcp__playwright__browser_click', tool_input: { element: 'Delete contact', ref: 'e9' } };
   const first = hook(H, click);

@@ -17,7 +17,7 @@ test('browser window: typing a listed note asks the user by name; typing other l
   triage(H); draftApprove(H);
   const list = cli(H, 'event-outreach', ['send-list', '--event', H.slug]);
   const [item] = JSON.parse(readFileSync(list.browser_file, 'utf8'));
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: NOW }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: NOW }));
   cli(H, 'event-outreach', ['browser-send', '--event', H.slug, '--said', 'go ahead, send them in Grip']);
   // The window opened on words the session wrote: its first browser call asks the user, and until that call has
   // run (the PostToolUse hook marks it) every call asks again.

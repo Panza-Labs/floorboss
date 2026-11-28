@@ -298,7 +298,7 @@ export function runWriteRefusal(tool, input, ticket) {
 }
 // Why a file tool call is refused, or null.
 // The limits that hold while a run is under way apply to the session that ran floorboss (run.session); other
-// sessions keep their file tools (the MCP limits still cover them for the lock's 30 minutes).
+// sessions keep their file tools, and the run lock never limits them at all (lib/runlock.mjs readRun).
 export function fileRefusal(tool, input, run = { active: false }) {
   const mine = !!(run.active && run.session);
   const searches = tool === 'Grep' || tool === 'Glob';

@@ -2,6 +2,33 @@
 
 All notable changes to floorboss are listed here. The format follows Keep a Changelog.
 
+## [0.1.8] - 2026-11-28
+
+### Security
+- floorboss could lock Claude Code sessions that never ran it. This affects anyone on 0.1.5 to 0.1.7 with a live
+  event, so please update. Once an event was live, the reminder hook added a note to messages in every session.
+  That note held a floorboss command. The guard read the note as a floorboss run and locked the session. Most
+  tools in that session were then refused for up to 12 hours, the shell included. The lock came back each time
+  the session was resumed, for 14 days.
+- Only a real floorboss call in the session's own transcript counts now. Hook notes, your own text, pasted text
+  and tool results never do.
+- The reminder names floorboss's record step in words and holds no command. In a session that never ran floorboss
+  it comes only when your message names the event or someone on its list.
+- Sessions locked by the old check are checked again once after you update. A session that only had the reminder
+  is freed. A session that really ran floorboss stays limited until it ends.
+- One session's run no longer limits any other session. Before, a run also held other sessions' connected tools
+  to reads and their web fetches to event sites for 30 minutes. It also limited subagents in every session.
+- A subagent is limited only when the session that started it ran floorboss.
+- A floorboss call that never ran limits nothing. That covers a call the guard refused and one you denied.
+- A run lock file that can't be read no longer limits every session. Each session is judged on its own run.
+- The record step never limits a session. Neither does ending a run, or a step of the daily routine.
+- A floorboss step run through a wrapper script still limits the session that ran it. A Monitor or terminal
+  tool that runs one of floorboss's scripts is refused.
+
+### Fixes
+- A chat that ran floorboss stays limited until it ends or you use /clear, as before. The block message now says
+  why in one sentence. It also says that any other chat, or a new one, is not limited.
+
 ## [0.1.7] - 2026-11-24
 
 This release also holds the 0.1.6 work, which was not published on its own.

@@ -17,7 +17,7 @@ test('every command and the README name the session window the code uses', () =>
       for (const t of JSON.parse(/allowed-tools: (\[.*\])/.exec(readFileSync(join(ROOT, 'commands', f), 'utf8'))[1]))
         assert.doesNotMatch(t, /install|uninstall|unattended\.mjs" on/, t);
     assert.match(s, new RegExp(`until it ends, or at the latest ${SESSION_LOCK_HOURS} hours after its last floorboss step`), f);
-    assert.match(s, new RegExp(`for any other session it lapses on its own ${RUN_LOCK_MINUTES} minutes`), f);
+    assert.match(s, new RegExp(`it never limits another session\\. A call naming no session stays held for at most ${RUN_LOCK_MINUTES} minutes`), f);
   }
   assert.match(flat('README.md'), new RegExp(`at the latest ${SESSION_LOCK_HOURS} hours after that session's last floorboss step`));
 });

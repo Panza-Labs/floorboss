@@ -86,7 +86,7 @@ test('the launcher never starts when floorboss ran something in the last 30 minu
   const fake = fakeClaude();
   {
     const H = clone(BASE);
-    writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: new Date().toISOString(), sessions: { open: new Date().toISOString() } }));
+    writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: new Date().toISOString(), sessions: { open: new Date().toISOString() } }));
     assert.equal(launch(H, D13, { FLOORBOSS_CLAUDE: fake.path }).status, 0);
     assert.ok(logOf(H).some((e) => e.type === 'followups_skipped' && /floorboss ran something in the last 30 minutes/.test(e.reason)));
   }

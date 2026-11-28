@@ -127,7 +127,8 @@ export function check(
     // A connector setup found or the user chose (the scan's inventory, the onboarding answers): reads only, held
     // to floorboss's own read screens, as a given one is. Any other server (a workspace, a chat, a search or
     // DNS tool) gets nothing while floorboss runs: a read there can carry what this session read, in its query.
-    // Another session, while a run is live (it didn't read the run's text): reads pass, as before.
+    // A call held only by the run's window (one that names no session, or a session whose own shell ran a script the
+    // guard didn't stamp it for): reads pass, as before. Another session is never held at all (lib/runlock.mjs readRun).
     if (!run.session && !run.subagent) {
       if (runReads(m[2])) return null;
       return `${m[2]} on ${m[1]} isn't plainly a read, and a floorboss run is under way: while floorboss runs, tools on any server may only read (anything that could send, write or call out waits until the run ends).${note}`;

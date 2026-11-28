@@ -253,6 +253,8 @@ test('guard: in the session that ran floorboss, off and status still pass, and o
   const s = { session_id: 'sess-ran' };
   // A floorboss script call ties the run to this session (the guard doesn't run it).
   assert.equal(W.bash('node "${CLAUDE_PLUGIN_ROOT}/skills/flow/scripts/cli.mjs" next', s).code, 0);
+  // (0.1.8 review round 3: the run lock is tied to a session once its floorboss call ran, at PostToolUse, not when it was let through.)
+  W.bash('node "${CLAUDE_PLUGIN_ROOT}/skills/flow/scripts/cli.mjs" next', { ...s, hook_event_name: 'PostToolUse', tool_response: { stdout: '{}' } });
   const held = W.bash('ls', s);
   assert.equal(held.code, 2);
   assert.match(held.err, /limited to floorboss's own scripts/);

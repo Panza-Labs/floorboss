@@ -63,7 +63,7 @@ function twoEvents() {
   assert.ok(at);
   cli(E1, 'crm-triage', ['inputs', '--event', E1.slug, '--kind', 'dnc', '--file', put(E1, 'd.txt', 'ana@acme.test\n')], at);
   assert.ok(!cli(E1, 'crm-triage', ['load', '--event', E1.slug], at).ERROR);
-  writeFileSync(join(E1.HOME, 'active.json'), JSON.stringify({ at }));
+  writeFileSync(join(E1.HOME, 'active.json'), JSON.stringify({ v: 2, at }));
   return { E1, E2, ana2, item: list.find((x) => x.id === ana2), at };
 }
 for (const loaded of [false, true])

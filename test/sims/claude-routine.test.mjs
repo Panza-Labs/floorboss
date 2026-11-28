@@ -192,7 +192,14 @@ function mcpCall(HOME, gmail, tool, args) {
   assert.equal(hook(HOME, { hook_event_name: 'PostToolUse', tool_name, tool_input: args, tool_response: out, tool_use_id }, ['post']).status, 0);
   return { out, why };
 }
-const bashOk = (HOME, argv) => assert.equal(hook(HOME, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: argv.join(' ') }, tool_use_id: `toolu_sim${++callN}` }).status, 0, argv.join(' '));
+// A floorboss step through the shell, as Claude Code makes it: the guard's PreToolUse lets it through, then its
+// PostToolUse once it ran (0.1.8: that is when the run lock is tied to the session).
+const bashOk = (HOME, argv) => {
+  const tool_use_id = `toolu_sim${++callN}`;
+  const tool_input = { command: argv.join(' ') };
+  assert.equal(hook(HOME, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input, tool_use_id }).status, 0, argv.join(' '));
+  hook(HOME, { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input, tool_use_id, tool_response: { stdout: '', stderr: '' } }, ['post']);
+};
 
 test('sim: Claude Code from the content approval through the pick, message 1, the threaded drafts and the routine, to a later session', () => {
   const w = world({ touches: 2, people: [ANA, BO, CY], event: { ...EVENT, autosend_mode: 'routine' } });

@@ -21,6 +21,10 @@ const baseEnv = (H, now) => {
   for (const k of CODEX_KEYS) delete env[k];
   return env;
 };
+// The session already ran a floorboss step (0.1.8 review round 3: a session is held once a step ran, at its PostToolUse;
+// the ask below alone, which the user then denies, holds nothing).
+const ranStep = (H, now = NOW) =>
+  spawnSync('node', [join(ROOT, 'hooks/guard.mjs'), 'post'], { cwd: ROOT, input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 'sess-main', tool_use_id: 'toolu_ran_step', tool_name: 'Bash', tool_input: { command: `node "${ROOT}/skills/flow/scripts/cli.mjs" next` }, tool_response: { stdout: '{}' } }), env: baseEnv(H, now), encoding: 'utf8' });
 const guard = (H, command, { subagent = false, now = NOW } = {}) =>
   spawnSync('node', [join(ROOT, 'hooks/guard.mjs')], {
     cwd: ROOT,
@@ -170,6 +174,7 @@ test('draft-gone: the guard asks, and with the record the plain command records 
 
 test('draft-gone: after a denied ask, a later bypass spelling of the same command is refused by the CLI', () => {
   const w = goneWorld();
+  ranStep(w.HOME, LATER);
   const before = snapshot(w);
   // The ask: Claude Code shows it, the user clicks Deny, and the guard is never told.
   const g = guard(w.HOME, plain(w.args), { now: LATER });
@@ -273,6 +278,7 @@ test('remote --confirm: the guard asks, its record holds the address without the
 });
 test('remote --confirm: after a denied ask, every bypass form is refused by the CLI and nothing is recorded', () => {
   const w = remoteWorld();
+  ranStep(w.HOME);
   assert.equal(JSON.parse(guard(w.HOME, plain(w.args)).stdout).hookSpecificOutput.permissionDecision, 'ask');
   for (const [name, form] of FORMS) {
     if (!runnable(name)) continue;
@@ -294,6 +300,7 @@ test.todo("parallel calls: B looked at before A, then B run while A waits for th
 test('parallel calls: A looked at, then B (a shell call in the same session): B is refused and A\'s record is cleared, so A is run again', () => {
   const w = goneWorld();
   const B = FORMS.find(([n]) => n === '{ cd; }')[1](w.args);
+  ranStep(w.HOME, LATER);
   guard(w.HOME, plain(w.args), { now: LATER });
   assert.equal(guard(w.HOME, B, { now: LATER }).status, 2, 'B refused');
   assert.match(shell(w.HOME, plain(w.args), LATER).stderr, /did not see/);

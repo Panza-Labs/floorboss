@@ -37,7 +37,7 @@ function listedThenHeld() {
   writeFileSync(p, 'ana@acme.test\n');
   cli(H, 'crm-triage', ['inputs', '--event', H.slug, '--kind', 'dnc', '--file', p], at);
   assert.ok(!cli(H, 'crm-triage', ['load', '--event', H.slug], at).ERROR);
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at }));
   return { H, ana, item, at };
 }
 

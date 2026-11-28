@@ -8,8 +8,9 @@
 // batch confirmed (afterCall).
 // - A tool floorboss has a recipe for may be called only with the recipe's own arguments, and stage_draft only
 //   with a message floorboss listed to stage, word for word, to its own recipient.
-// - While a floorboss run is under way (lib/runlock.mjs: for the session that ran floorboss, until it ends;
-//   for others, until run-end or RUN_LOCK_MINUTES after the last refresh), every MCP tool on every server
+// - While a floorboss run is under way (lib/runlock.mjs: for the session that ran floorboss, until it ends; never
+//   for another session; for a call that names no session, until run-end or RUN_LOCK_MINUTES after the last
+//   refresh), every MCP tool on every server
 //   must plainly read (runReads) and gets no links, the connectors floorboss was given must pass its stricter
 //   read screens, and the browser only reads, opens only pages floorboss has a reason to, and never runs
 //   script: an instruction hidden in an attendee note, a web page or a tool description can't send, write or
@@ -28,7 +29,7 @@ import '../lib/own-process.mjs';
 import { existsSync, unlinkSync, openSync, closeSync, mkdirSync, writeFileSync, readFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { home, recordFile } from '../lib/paths.mjs';
-import { readRun, readRunAnySession, stampRun, lockPath, endSession, touchSession, ranBefore } from '../lib/runlock.mjs';
+import { readRun, stampRun, lockPath, endSession, touchSession, noteAgent, startsRun } from '../lib/runlock.mjs';
 import { bareBrowserTool, readUrl, looksLikeUrl } from '../lib/security.mjs';
 import { eventRecord, oldestReplyCheck, eventDay, addressBusyToday, busyWhy } from '../lib/sendcheck.mjs';
 import { touchBefore } from '../lib/route.mjs';
@@ -57,7 +58,7 @@ const SEND_LOCK_STALE_MS = 60 * 1000;
 // What a call is told while another call holds a lock for one of the person's addresses (a lock left by a guard that
 // died holds it until it is a minute old).
 const SEND_BUSY = 'another call to this person, at this address or another of theirs, is being checked at this moment, or one stopped while it was: try again in a minute.';
-import { isSubagent, inheritedRun, transcriptRanFloorboss, CHECKED_TOOLS, QUIET_TOOLS } from './guard/run.mjs';
+import { isSubagent, inheritedRun, recheckLegacy, resumedRan, subagentRun, unreadableFor, failureRan, heldWhy, OTHERS_FREE, CHECKED_TOOLS, QUIET_TOOLS } from './guard/run.mjs';
 import { ask, allow, allowUnattended, pendingAsks, blockedSaid, promptId, promptPerson, promptAddr, promptLine, personName, holdHistory, letThroughBefore } from './guard/prompts.mjs';
 import { isBrowser, givenServer } from './guard/connectors.mjs';
 import { testOnItsServer, testContactItem, testPasses, markOnce, nameOfStaged } from './guard/test-calls.mjs';
@@ -66,7 +67,7 @@ import { listed, listedSends, refusedSends, fullText, stageBatch, recipientShown
 import { openWindow, openLogWindow, callId, windowKey, browserItems, logItems, KEY_OK, logTyping, noteWhy } from './guard/browser.mjs';
 import { READ_TOOLS, WRITE_TOOLS, fileRefusal, runWriteRefusal, schedulePathRefusal } from './guard/files.mjs';
 import { recordSearchHosts, WEB_TOOLS, webRefusal, knownEventSites, isResearcher, seenHosts, companyHosts } from './guard/web.mjs';
-import { bashRefusal, pluginNodeRefusal, floorbossScriptCall, connectorChange, liftHoldCall, scheduleRefusal, mcpScheduleRefusal, unattendedCall, shellWords, recordsRefusal, AUTOSEND_CLAUDE, AUTOSEND_UNSTAMPED } from './guard/shell.mjs';
+import { bashRefusal, pluginNodeRefusal, floorbossScriptCall, connectorChange, liftHoldCall, scheduleRefusal, mcpScheduleRefusal, unattendedCall, shellWords, recordsRefusal, scriptElsewhereRefusal, AUTOSEND_CLAUDE } from './guard/shell.mjs';
 import { check } from './guard/check.mjs';
 import { recordPick } from '../lib/autosend/pick.mjs';
 import { remoteTriggerCall, afterRemoteTrigger } from './guard/routine-trigger.mjs';
@@ -147,12 +148,35 @@ if (isMain(import.meta.url)) {
       process.stderr.write("floorboss blocked this call: its guard couldn't read it. This is for you, the user, to look at.\n");
       process.exit(2);
     }
-    if (['PostToolUse', 'PostToolUseFailure', 'SessionStart', 'SessionEnd'].includes(String(input?.hook_event_name || ''))) judging = false;
+    if (['PostToolUse', 'PostToolUseFailure', 'SessionStart', 'SessionEnd', 'SubagentStart'].includes(String(input?.hook_event_name || ''))) judging = false;
     const toolName = String(input?.tool_name || '');
     const session = typeof input?.session_id === 'string' ? input.session_id : null;
-    // Inside a subagent (agent_id set), held to any live run lock: the docs don't say its session_id is the parent's.
-    // Any agent_id that isn't empty counts, whatever its type (a number or an object is not the main session).
+    // Inside a subagent (agent_id set). Any agent_id that isn't empty counts, whatever its type (a number or an object
+    // is not the main session).
     const subagent = isSubagent(input);
+    // The run lock as it applies to this call (lib/runlock.mjs): the session's own, or for a subagent, the lock of the
+    // session that started it, and only when that session ran floorboss (guard/run.mjs subagentRun). One session's run
+    // never limits another session, or another session's subagents. Read in real time: the lock is stamped in real time.
+    const lockFor = () => {
+      const r = subagent ? subagentRun(input, Date.now()) : readRun(Date.now(), session);
+      // A lock that can't be read: decided from this session's own record and transcript (guard/run.mjs unreadableFor).
+      return r.unreadable ? unreadableFor(input, r, Date.now()) : r;
+    };
+    // A floorboss step that ran (PostToolUse, or PostToolUseFailure when only the script's own exit code or a timeout
+    // failed it): the run lock is tied to this session now. Stamped only after the call ran:
+    // a call the guard refused, or the user denied at the prompt, ran nothing and stamps nothing. The script stamps the
+    // session from its own environment too (lib/args.mjs), as it starts, before any of this.
+    const stampRan = () => {
+      try {
+        // Bash only (the hooks match Bash): PowerShell's rules are not Bash's, so a PowerShell run is held by the
+        // script's own stamp alone.
+        const cmd = String(input.tool_input?.command ?? '');
+        const c = toolName === 'Bash' ? floorbossScriptCall(cmd) : null;
+        if (c && session && startsRun(c.skill, c.sub) && !bashRefusal(cmd) && !pluginNodeRefusal(cmd)) stampRun({ session, transcript: input.transcript_path });
+      } catch {
+        /* best effort: the script's own stamp, and the transcript scan, still hold the session */
+      }
+    };
     // In a ticketed unattended run, any refusal stops the run (design section 9.4: the first failure or unexpected result
     // ends it), whichever rule below refused: the run's stop mark is written as the guard exits, with what it said.
     if (judging && runToken()) {
@@ -177,6 +201,9 @@ if (isMain(import.meta.url)) {
     // unattended draft of that step follows until the user says; nothing else is recorded: a failed call confirmed
     // nothing.
     if (input?.hook_event_name === 'PostToolUseFailure') {
+      // Only when the error shows the script ran (its own exit code, or a timeout while it ran: guard/run.mjs failureRan).
+      // Not on an interrupt alone: Esc at the prompt looks the same, and a script that was running stamped itself.
+      if (toolName === 'Bash' && failureRan(input.error)) stampRan();
       try {
         if (!subagent && /^mcp__/.test(toolName)) {
           if (runToken()) unattendedAfterMcpFailure(input, clockNow());
@@ -210,7 +237,7 @@ if (isMain(import.meta.url)) {
       }
       if (toolName === 'WebSearch') {
         try {
-          if (readRunAnySession(Date.now()).active)
+          if (lockFor().active)
             recordSearchHosts(input.tool_response ?? input.tool_output, Date.now(), String(input.tool_input?.query ?? ''));
         } catch {
           /* not recorded: those pages stay closed */
@@ -231,6 +258,7 @@ if (isMain(import.meta.url)) {
       // draft that isn't in the drafts folder go in again: recorded only now, once it ran after the user allowed it
       // (hooks/guard/unattended.mjs).
       if (toolName === 'Bash') {
+        stampRan();
         // The call ran (or failed): its one-use record, if the command didn't take it, goes (lib/autosend/guard-record.mjs).
         try {
           dropRecordOf(home(), input.tool_use_id);
@@ -269,6 +297,21 @@ if (isMain(import.meta.url)) {
       }
       process.exit(0);
     }
+    // SubagentStart: a subagent the session that ran floorboss starts is noted, so its calls get that session's limits
+    // even if their hook input doesn't name the session (guard/run.mjs subagentRun). Its input's session_id is the
+    // session that starts it (Claude Code 2.1.319 builds it from that session). Nothing is blocked here.
+    if (input?.hook_event_name === 'SubagentStart') {
+      try {
+        if (session) recheckLegacy(session, input.transcript_path);
+        if (session && readRun(Date.now(), session).session) noteAgent(typeof input.agent_id === 'string' ? input.agent_id : null, session);
+      } catch {
+        /* not noted: its calls are bound by their own input */
+      }
+      process.exit(0);
+    }
+    // A session stamped before 0.1.8 is checked once against its own transcript (guard/run.mjs recheckLegacy): the old
+    // scan counted a reminder's text as a floorboss run. A session that really ran floorboss stays stamped.
+    if (input?.hook_event_name !== 'SessionEnd' && !subagent && session) recheckLegacy(session, input.transcript_path);
     // A forked session carries a run it never stamped: found in its transcript before its first call is judged.
     if (process.argv[2] !== 'start' && input?.hook_event_name !== 'SessionEnd' && !subagent && session && !readRun(Date.now(), session).session)
       inheritedRun(session, input.transcript_path);
@@ -290,10 +333,7 @@ if (isMain(import.meta.url)) {
       try {
         // Resumed, compacted or forked (a fork has a new id): known by its id or transcript, or by a floorboss script
         // call in the transcript it carries over.
-        if (
-          ['resume', 'compact', 'fork'].includes(String(input.source || '')) &&
-          (ranBefore([session, input.transcript_path]) || transcriptRanFloorboss(input.transcript_path))
-        )
+        if (['resume', 'compact', 'fork'].includes(String(input.source || '')) && resumedRan(session, input.transcript_path))
           stampRun({ session, transcript: input.transcript_path });
       } catch {
         /* best effort */
@@ -301,7 +341,7 @@ if (isMain(import.meta.url)) {
       process.exit(0);
     }
     // The catch-all hook ("other"): the tools the two hooks above already check are left to them; any other tool
-    // in the session that ran floorboss (or a subagent while a run is live) is refused unless it's one that only
+    // in the session that ran floorboss (or a subagent it started) is refused unless it's one that only
     // plans, asks or keeps a to-do list. A new tool (publishing a page, a scheduled or remote agent, a message to
     // another session) can't carry the run's text out before floorboss knows what it does.
     if (process.argv[2] === 'other') {
@@ -311,8 +351,8 @@ if (isMain(import.meta.url)) {
         process.stderr.write(`floorboss blocked this call: an unattended run doesn't use ${toolName || 'this tool'}.\n`);
         process.exit(2);
       }
-      const otherRun = subagent ? readRunAnySession(Date.now()) : readRun(Date.now(), session);
-      if (!(otherRun.active && (otherRun.session || subagent))) process.exit(0);
+      const otherRun = lockFor();
+      if (!(otherRun.active && otherRun.session)) process.exit(0);
       if (QUIET_TOOLS.has(toolName)) process.exit(0);
       // RemoteTrigger, for floorboss's daily Claude routine only (hooks/guard/routine-trigger.mjs): the body floorboss
       // printed, or a read of the routine it saved, each with the user's own prompt. Anything else waits, as below.
@@ -335,7 +375,7 @@ if (isMain(import.meta.url)) {
       if (subagent && toolName === 'SubagentHandback') process.exit(0);
       if (toolName === 'Skill' && /^floorboss:/.test(String(input.tool_input?.skill ?? input.tool_input?.name ?? ''))) process.exit(0);
       process.stderr.write(
-        `floorboss blocked this call: this session ran floorboss and read text from your lists, CRM and the web, so ${toolName || 'this tool'} waits until the session ends (floorboss can't check what it sends). Start a new session (or /clear) to use it.\n`
+        `floorboss blocked this call: ${heldWhy(otherRun).why} So ${toolName || 'this tool'} waits until ${heldWhy(otherRun).chat} ends, since floorboss can't check what it sends. ${OTHERS_FREE}\n`
       );
       process.exit(2);
     }
@@ -350,15 +390,15 @@ if (isMain(import.meta.url)) {
     }
     // The run lock is stamped in real time (lib/runlock.mjs), so every read of it below uses the real clock, not
     // floorboss's movable one.
-    // A subagent started in the session that ran floorboss (or while a run is live) reads what that session
+    // A subagent started in the session that ran floorboss (or by a subagent of it) reads what that session
     // read: only floorboss's own agents, and the drafter the user chose, may be started then.
     if (toolName === 'Agent' || toolName === 'Task') {
       if (runToken()) {
         process.stderr.write('floorboss blocked this call: an unattended run starts no agents.\n');
         process.exit(2);
       }
-      const agentRun = subagent ? readRunAnySession(Date.now()) : readRun(Date.now(), session);
-      if (agentRun.active && (agentRun.session || subagent)) {
+      const agentRun = lockFor();
+      if (agentRun.active && agentRun.session) {
         const type = String(input.tool_input?.subagent_type || '');
         // The drafter counts only as an agent the scan found reading at most (the same rule its setting is
         // saved under): a skill, an "instructions" file or an agent that could send or write starts nothing here.
@@ -393,7 +433,7 @@ if (isMain(import.meta.url)) {
         }
         if (!(type.startsWith('floorboss:') || (drafter && type === drafter))) {
           process.stderr.write(
-            `floorboss blocked this call: this session ran floorboss, so the only agents it starts are floorboss's own and the drafter you chose${drafter ? ` (${drafter})` : ''}, not "${type || 'a general agent'}". Start a new session (or /clear) for other agents.\n`
+            `floorboss blocked this call: ${heldWhy(agentRun).why} So it starts only floorboss's own agents and the drafter you chose${drafter ? ` (${drafter})` : ''}, not "${type || 'a general agent'}". ${OTHERS_FREE}\n`
           );
           process.exit(2);
         }
@@ -401,7 +441,7 @@ if (isMain(import.meta.url)) {
       process.exit(0);
     }
     // Other tools that run shell commands (PowerShell on Windows, a background Monitor): none runs a floorboss
-    // script, so in the session that ran floorboss (or a subagent while a run is live) they're refused like any
+    // script, so in the session that ran floorboss (or a subagent it started) they're refused like any
     // other shell command; elsewhere they're left to Claude Code's own prompt.
     if (toolName === 'PowerShell' || toolName === 'Monitor') {
       // The one-use records (lib/autosend/guard-record.mjs shellCallRecords), before anything is decided: a main-thread
@@ -424,7 +464,7 @@ if (isMain(import.meta.url)) {
       {
         let sched = null;
         try {
-          sched = recordsRefusal(input.tool_input?.command) || scheduleRefusal(input.tool_input?.command);
+          sched = recordsRefusal(input.tool_input?.command) || scheduleRefusal(input.tool_input?.command) || (toolName === 'Monitor' ? scriptElsewhereRefusal('Monitor', input.tool_input, input.cwd) : null);
         } catch (e) {
           sched = `its guard couldn't check this command (${String(e.message).slice(0, 80)}).`;
         }
@@ -433,17 +473,15 @@ if (isMain(import.meta.url)) {
           process.exit(2);
         }
       }
-      const shellRun = subagent ? readRunAnySession(Date.now()) : readRun(Date.now(), session);
-      if (shellRun.active && (shellRun.session || subagent)) {
-        process.stderr.write(
-          `floorboss blocked this call: this session ran floorboss and read text from your lists, CRM and the web, so it can't run ${toolName} commands until the session ends. Start a new session (or /clear) for other commands.\n`
-        );
+      const shellRun = lockFor();
+      if (shellRun.active && shellRun.session) {
+        process.stderr.write(`floorboss blocked this call: ${heldWhy(shellRun).why} So it can't run ${toolName} commands until ${heldWhy(shellRun).chat} ends. ${OTHERS_FREE}\n`);
         process.exit(2);
       }
       process.exit(0);
     }
     // Bash: a floorboss script with anything but plain words and quotes is refused (bashRefusal). In the session
-    // that ran floorboss, or a subagent while a run is live, so is any command that isn't a floorboss script call
+    // that ran floorboss, or a subagent it started, so is any command that isn't a floorboss script call
     // (floorbossScriptCall: a skill's cli.mjs, or the mock event's load.mjs). A script call other than run-end or
     // record, from a hook input with a session id, ties the run lock to this session.
     if (toolName === 'Bash') {
@@ -541,16 +579,14 @@ if (isMain(import.meta.url)) {
           process.exit(2);
         }
       }
-      // The session that ran floorboss (and any subagent while a run is live) has read text from lists, CRM
+      // The session that ran floorboss (and any subagent it started) has read text from lists, CRM
       // notes, pages and replies: there, a shell command other than floorboss's own scripts could send that text
       // anywhere, or rewrite floorboss's records. Refused until the session ends (/clear or a new session).
       // (Turning unattended runs off, or asking their status, is allowed there too: it only reduces what can happen.)
       if (!call && !unattendedCall(input.tool_input?.command)) {
-        const bashRun = subagent ? readRunAnySession(Date.now()) : readRun(Date.now(), session);
-        if (bashRun.active && (bashRun.session || subagent)) {
-          process.stderr.write(
-            "floorboss blocked this call: this session ran floorboss and read text from your lists, CRM and the web, so its shell commands are limited to floorboss's own scripts until the session ends. Start a new session (or /clear) for other commands.\n"
-          );
+        const bashRun = lockFor();
+        if (bashRun.active && bashRun.session) {
+          process.stderr.write(`floorboss blocked this call: ${heldWhy(bashRun).why} So its shell commands are limited to floorboss's own scripts until ${heldWhy(bashRun).chat} ends. ${OTHERS_FREE}\n`);
           process.exit(2);
         }
       }
@@ -571,8 +607,8 @@ if (isMain(import.meta.url)) {
         // A throw here is a refusal: only exit 2 stops the call.
         let change;
         try {
-          const connRun = subagent ? readRunAnySession(Date.now()) : readRun(Date.now(), session);
-          const held = !!(connRun.active && (connRun.session || subagent));
+          const connRun = lockFor();
+          const held = !!(connRun.active && connRun.session);
           change = connectorChange(input.tool_input?.command, call.sub, { held, subagent, config: readJsonStrict(join(home(), 'config.json'), {}) });
         } catch (e) {
           change = { refuse: `its guard couldn't check this connection change (${String(e?.message).slice(0, 80)}).` };
@@ -610,7 +646,8 @@ if (isMain(import.meta.url)) {
         }
       }
       try {
-        if (call && session && !['run-end', 'record', 'unattended-status'].includes(call.sub) && !(call.skill === 'autosend' && AUTOSEND_UNSTAMPED.includes(call.sub))) stampRun({ session, transcript: input.transcript_path });
+        // (The run lock is tied to the session once the call ran: PostToolUse, stampRan above. Not here: the user may
+        // still deny it at the prompt.)
       } catch {
         /* best effort */
       }
@@ -618,7 +655,7 @@ if (isMain(import.meta.url)) {
     }
     try {
       if (READ_TOOLS.has(toolName) || WRITE_TOOLS.has(toolName)) {
-        const fileRun = subagent ? readRunAnySession(Date.now()) : readRun(Date.now(), session);
+        const fileRun = lockFor();
         // A ticketed unattended run writes its CRM judgement files only (and nothing at all unbound).
         let why = null;
         if (runToken() && WRITE_TOOLS.has(toolName)) {
@@ -631,7 +668,7 @@ if (isMain(import.meta.url)) {
           process.exit(2);
         }
         // The session that ran floorboss is still at work: its limits hold SESSION_LOCK_HOURS from now.
-        if (fileRun.session) touchSession(session);
+        if (fileRun.session) touchSession(fileRun.owner || session);
         process.exit(0);
       }
       if (WEB_TOOLS.has(toolName)) {
@@ -639,7 +676,7 @@ if (isMain(import.meta.url)) {
           process.stderr.write('floorboss blocked this call: an unattended run reads nothing on the web.\n');
           process.exit(2);
         }
-        const webRun = subagent ? readRunAnySession(Date.now()) : readRun(Date.now(), session);
+        const webRun = lockFor();
         const why = webRun.active
           ? webRefusal(
               toolName,
@@ -660,14 +697,14 @@ if (isMain(import.meta.url)) {
       // what floorboss runs on its own is still installed and switched on from the user's terminal only. One cheap
       // pass over the input (mcpScheduleRefusal); what it can't check, for a tool that isn't plainly a read, is refused.
       {
-        const sched = mcpScheduleRefusal(String(toolName).replace(/^mcp__.+?__/, ''), input.tool_input, schedulePathRefusal);
+        const sched = mcpScheduleRefusal(String(toolName).replace(/^mcp__.+?__/, ''), input.tool_input, schedulePathRefusal) || scriptElsewhereRefusal(toolName, input.tool_input, input.cwd);
         if (sched) {
           process.stderr.write(`floorboss blocked this call: ${sched}\n`);
           process.exit(2);
         }
       }
       const nowMs = clockNow();
-      const run = subagent ? { ...readRunAnySession(Date.now()), subagent: true } : readRun(Date.now(), session);
+      const run = lockFor();
       const config = readJsonStrict(join(home(), 'config.json'), {});
       const server = /^mcp__(.+?)__/.exec(input.tool_name)[1];
       const toolPart = String(input.tool_name).replace(/^mcp__.+?__/, '');
@@ -1115,7 +1152,8 @@ if (isMain(import.meta.url)) {
       // An allowed call to a connector floorboss was given keeps its run open, so a long research step can't
       // outlast the lock. Calls blocked before this point and calls to other servers don't touch it. (Stamped before
       // the release below, so nothing that can fail comes after a release.)
-      if (run.active && givenServer(server, config, run)) stampRun({ session });
+      // Only the session that ran floorboss (or its subagent) keeps it open: a call from any other session never stamps it.
+      if (run.active && run.session && givenServer(server, config, run)) stampRun({ session: run.owner || session });
       // Each approved send goes once: an exclusive marker per message (created or refused, never both), then the
       // release in the event's log before the call runs. Two calls at once can't both get through. A browser note goes
       // through the same: it is released when it is typed. The release is the last thing written before the answer.

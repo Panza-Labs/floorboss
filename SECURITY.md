@@ -27,7 +27,7 @@ loads, and all data lives in `~/.floorboss/` (or `FLOORBOSS_HOME`) with private 
 A guard hook (`hooks/guard.mjs`, with most of its rules in `hooks/guard/`) checks every MCP call and Claude's own file tools. Commands pre-approve only
 floorboss's scripts and reads and writes in its data folder. Claude never reads keys, credentials, shell
 histories or browser profiles, and never edits floorboss's records. While a run is under way (tied to the
-Claude session that ran it, until that session ends), tools may only read, the browser opens only pages
+Claude session that ran it, until that session ends; it never limits another session), tools may only read, the browser opens only pages
 floorboss has a reason to and never runs script, and Claude writes only to the data folder and the temp
 folder. WebFetch is gated during a run too: it opens only LinkedIn profiles, known event apps and the event
 sites the user named, and no web address or search query may run past 300 characters, a line break or an
@@ -167,8 +167,9 @@ while a run is under way:
 - **People-data lookups** (Apollo, Clay and the like) carry one person you agreed to look up: their name,
   company, title or profile link, and nothing else.
 - **Your other connected tools** (Notion, Drive, Slack, GitHub and the like) get nothing from the session
-  that ran floorboss until it ends, reads included. Other sessions keep their reads while a run is live;
-  nothing anywhere sends, writes or deletes then.
+  that ran floorboss until it ends, reads included. Other sessions are not limited: one session's run never
+  limits another session or its subagents (only a call that names no session at all is held to reads for the run's 30
+  minutes).
 - **Claude Code tools floorboss has no rule for** (publishing a page, scheduled or remote agents, messages to
   other sessions) wait until the session that ran floorboss ends. A session you resume later gets the
   same limits back.
@@ -502,6 +503,35 @@ user installs (the release process, CI, the marketplace file) is as welcome as o
 
 ## Limits we know about
 
+- **Which session a subagent belongs to.** A subagent is limited if its input names a session that ran
+  floorboss. That is its `session_id`, or a transcript path in that session's folder
+  (`<project>/<session id>/subagents/`). It also notes each subagent that session starts (the SubagentStart hook)
+  and limits that agent id. In Claude Code 2.1.319 a subagent's hook input carries its session's `session_id`.
+  A subagent whose input names no such session is free, unless its id was noted.
+- **When a session counts as having run floorboss.** Only on evidence that a step really ran. The script names its
+  own session from `CLAUDE_CODE_SESSION_ID` as it starts. The guard ties the session to the run at PostToolUse,
+  once the call ran. A call the guard refused, or one you denied at the prompt, counts for nothing. Calls Claude sends
+  in the same message as the first floorboss step may be judged before that step has run.
+- **One 0.1.7 session may be freed at the upgrade.** Old-scan stamps are checked against the
+  transcript. A session Claude Code doesn't keep on disk names no transcript, so it can't be checked. Such a
+  session is freed once, even if it really ran floorboss under 0.1.7.
+- **PowerShell.** Only the script's own stamp holds a PowerShell run. A fork of that session is not held.
+- **Commands that name a script folder.** A shell or Monitor command that names a floorboss script folder is
+  refused unless it is one plain floorboss call. That includes a grep or a git log of a script there.
+- **Call lines in text.** A tool's text field is read as a terminal would read it.
+  So a document with a line that starts with a floorboss script call is refused too.
+- **A lost stamp.** A slow live writer can drop a stamp after the checks. The next floorboss step stamps
+  the session again.
+- **Script forms the guard doesn't read.** A Monitor or terminal tool that runs a script is
+  refused. That holds after a `cd` into the scripts folder, and with quote-split words. A name built
+  while the command runs (`N=node; $N …`) or a wrapper script is not read. Such a run is caught only by the script's
+  own stamp. An older Claude Code may not set `CLAUDE_CODE_SESSION_ID`, and then the script names no session. Then only a call that names no session is held.
+- **What counts as a floorboss run in a transcript.** The guard reads a forked or resumed session's transcript. It
+  counts only a plain Bash call of this plugin's scripts that starts a run. The call's result must show it ran. A copy of the scripts elsewhere doesn't count. A transcript too big to read at once is read on later, 1.5
+  seconds per call.
+- **A run lock file that can't be read.** Each session is judged on its own record and transcript. A session
+  that shows a floorboss run is held, and any other is free.
+
 - **The unattended CRM screen is a word filter.** It reads each activity's own record for words that speak to
   floorboss or Claude, and holds a "go" on that activity. A steering note in an older or another activity of the same
   answer doesn't hold a "go" on this one (planned for 0.1.1). The words can also be disguised so the filter misses
@@ -676,7 +706,9 @@ user installs (the release process, CI, the marketplace file) is as welcome as o
 - **How the guard knows floorboss's scripts.** The guard reads the text of a command. It recognises the plain forms
   floorboss itself writes, and many other spellings of the same script: a second name for the folder, a link, extra
   slashes, a different letter case. A shell can still reach a script in ways the guard doesn't follow, such as a
-  brace group (`{ cd …; node cli.mjs on; }`), `pushd`, `find -exec`, `xargs`, or another program that starts node.
+  brace group (`{ cd …; node cli.mjs on; }`), `find -exec`, `xargs`, or another program that starts node. A `cd` or
+  `pushd` into a script folder, `eval`'s arguments and `bash -c` are read. Names built while the command runs
+  are not read: `$P/…`, `$'\x..'` or a glob.
   Outside a floorboss run, a copy of the plugin in another folder, a file the model writes, or a path built while
   the command runs (`node -e`) isn't recognised as floorboss's script and gets none of its rules. Inside a run such
   commands are refused.

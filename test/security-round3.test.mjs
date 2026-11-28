@@ -29,7 +29,7 @@ const guard = (H, tool_name, tool_input, opts) => hook(H, { tool_name, tool_inpu
 const post = (H, tool_name, tool_input, { now = NOW } = {}) => spawnSync('node', [join(ROOT, 'hooks/guard.mjs'), 'post'], { input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name, tool_input, tool_response: {}, session_id: 's1', ...draftCallId(tool_name, tool_input) }), env: { ...process.env, FLOORBOSS_HOME: H.HOME, FLOORBOSS_NOW: now }, encoding: 'utf8' });
 const asks = (r) => /"permissionDecision":"ask"/.test(r.stdout || '');
 const reasonOf = (r) => JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
-const lock = (H) => writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: new Date().toISOString() }));
+const lock = (H) => writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: new Date().toISOString() }));
 const ledgerOf = (H) => readFileSync(join(H.dir, 'ledger.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 
 // 1. The event's own site: saved only while list_source is the question, and only the list page opens unasked.
@@ -265,13 +265,14 @@ test('subagent: with another session\'s lock live, a call with agent_id gets the
   const H = setup({ attendees: 'Name,Title,Company,Email\nAna Berg,COO,Acme,ana@acme.test\n' });
   const outside = '/opt/floorboss-test/notes.md';
   const call = (tool_name, tool_input, extra = {}) => hook(H, { tool_name, tool_input, session_id: 'sess-sub', ...extra });
-  const agent = { agent_id: 'agent-1', agent_type: 'general-purpose' };
+  // (0.1.8: the subagent is one of sess-a, the session that ran floorboss; another session's subagent isn't held.)
+  const agent = { agent_id: 'agent-1', agent_type: 'general-purpose', session_id: 'sess-a' };
   // No lock: as before.
   assert.equal(call('mcp__x__send_email', { to: 'a@b.test' }, agent).status, 0);
   assert.equal(call('Write', { file_path: outside, content: 'x' }, agent).status, 0);
   // Session sess-a ran floorboss; the run's own 30 minutes are over, its session stamp is live.
   const old = new Date(Date.now() - 2 * 3600e3).toISOString();
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: old, sessions: { 'sess-a': new Date().toISOString() } }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: old, sessions: { 'sess-a': new Date().toISOString() } }));
   assert.equal(call('mcp__x__send_email', { to: 'a@b.test' }).status, 0, 'another session, no agent_id: as before');
   const sent = call('mcp__x__send_email', { to: 'a@b.test' }, agent);
   assert.equal(sent.status, 2);

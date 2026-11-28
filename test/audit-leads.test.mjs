@@ -120,7 +120,7 @@ test("L5: a recipe's server is matched as written, claude.ai's prefix the only a
 test('L5b: during a run, a tool name with a further "__" is never taken for the given server\'s', () => {
   const H = setup({ attendees: ONE });
   const nowIso = new Date().toISOString();
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: nowIso, sessions: { 'sess-run': nowIso } }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: nowIso, sessions: { 'sess-run': nowIso } }));
   writeFileSync(
     join(H.HOME, 'config.json'),
     JSON.stringify({ connectors: { 'crm.lookup': { server: 'hubspot', tool: 'search_contacts', args: { query: '{query}' } } } })
@@ -140,7 +140,7 @@ test('L5b: during a run, a tool name with a further "__" is never taken for the 
 test('L6: while floorboss runs, an agent runs on this machine only', () => {
   const H = setup({ attendees: ONE });
   const nowIso = new Date().toISOString();
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: nowIso, sessions: { 'sess-run': nowIso } }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: nowIso, sessions: { 'sess-run': nowIso } }));
   const agent = (isolation) =>
     spawnSync('node', [join(ROOT, 'hooks/guard.mjs')], {
       input: JSON.stringify({
@@ -304,8 +304,10 @@ test('L8: a transcript longer than one read window is read to the end before a c
   // The floorboss script call lands after the first 32 MB.
   writeSync(
     fd,
-    `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: `node "${ROOT}/skills/event-outreach/scripts/cli.mjs" todo --event x` } }] } })}\n`
+    `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_l8', name: 'Bash', input: { command: `node "${ROOT}/skills/event-outreach/scripts/cli.mjs" todo --event x` } }] } })}\n`
   );
+  // (0.1.8 review round 3: a call counts once its result shows it ran.)
+  writeSync(fd, `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_l8', content: 'ok' }] } })}\n`);
   closeSync(fd);
   assert.equal(
     inHome(H, () => inheritedRun('sess-long', p)),

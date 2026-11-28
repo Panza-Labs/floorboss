@@ -5,7 +5,10 @@
 // "he moved it to 3:40", "cut the agencies") while floorboss is tracking an event, remind Claude to
 // record it in floorboss's log. Otherwise floorboss goes on believing nothing was sent, and the next run
 // offers first messages to people already written to. It only adds context: it never blocks a prompt, and
-// any failure is silent. On a day the morning brief built itself (scripts/scheduled.mjs), it also says once
+// any failure is silent. In a session that never ran floorboss it says this only when the message itself reads as a
+// report about the event (a report word, and a shortlisted person or the event named): never on every message in
+// every session. The text names floorboss's record step in words, never a script's path or command line: the guard
+// reads a session's own floorboss calls, and a reminder's text is not one. On a day the morning brief built itself (scripts/scheduled.mjs), it also says once
 // where the page is; and after an unattended run put drafts in or held something, it says so once, in one line.
 // First import: floorboss's own process, which reads settings as Claude Code does (lib/harness.mjs).
 import '../lib/own-process.mjs';
@@ -14,6 +17,7 @@ import { nowMs } from '../lib/clock.mjs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { home } from '../lib/paths.mjs';
+import { sessionHeld } from '../lib/runlock.mjs';
 import { isMain } from '../lib/main.mjs';
 import { writeText } from '../lib/jsonio.mjs';
 import { readBriefState, todayPage, unattendedDir } from '../lib/unattended.mjs';
@@ -76,16 +80,20 @@ export function liveEvents(dir, nowMs = Date.now()) {
     });
 }
 
-export function reminder(prompt, events) {
+// strict: the session never ran floorboss, so the message itself must read as a report about the event: a report or
+// list word, and a shortlisted person or the event (its name or slug) named. Otherwise any one of those reminds.
+export function reminder(prompt, events, { strict = false } = {}) {
   const p = String(prompt || '').slice(0, 20000);
   const low = p.toLowerCase();
   // A shortlisted person named (full name, or first name as a word) is about them: remind.
   const named = events.some((e) =>
     (e.names || []).some((n) => low.includes(n) || new RegExp(`(^|[^a-z])${n.split(' ')[0].replace(/[^a-z'-]/g, '')}('s)?([^a-z]|$)`).test(low))
   );
-  if (!events.length || !(REPORT.test(p) || LIST_CHANGE.test(p) || named)) return null;
+  const eventNamed = events.some((e) => [e.name, e.slug].some((x) => String(x || '').length >= 4 && low.includes(String(x).toLowerCase())));
+  const report = REPORT.test(p) || LIST_CHANGE.test(p);
+  if (!events.length || !(strict ? report && (named || eventNamed) : report || named)) return null;
   const names = events.map((e) => `"${e.name}" (${e.slug})`).join(', ');
-  return `floorboss is tracking ${names}. If this message reports what happened with outreach for it (sent, replied, booked, moved, cancelled, said no or stop, or people cut or added), record it in floorboss before anything else, even outside a floorboss command and even if you also write it somewhere else: write the report as {"items":[{"who","what",…}]} to a file and run node "${ROOT}/skills/event-outreach/scripts/cli.mjs" record --event <slug> --file <file> (format in ${ROOT}/skills/event-outreach/SKILL.md, "Recording what happened"). Read back what it recorded. If the message isn't about that, ignore this.`;
+  return `floorboss is tracking ${names}. If this message reports what happened with outreach for it (sent, replied, booked, moved, cancelled, said no or stop, or people cut or added), record it in floorboss before anything else, even outside a floorboss command and even if you also write it somewhere else. Use floorboss's record step for that event (record --event <slug> --file <file>): the event-outreach skill (${ROOT}/skills/event-outreach/SKILL.md, "Recording what happened") gives the command and the file's format. Read back what it recorded. If the message isn't about that, ignore this.`;
 }
 
 // The brief that built itself today (scripts/scheduled.mjs): one line saying where it is, once per build. "Today"
@@ -161,7 +169,14 @@ if (isMain(import.meta.url)) {
       } catch {
         un = null;
       }
-      const text = [reminder(input.prompt, liveEvents(join(home(), 'events'), nowMs())), brief, un].filter(Boolean).join('\n\n') || null;
+      // A session the hook knows (its session_id) that isn't held to a floorboss run gets the strict reading.
+      let strict = false;
+      try {
+        strict = typeof input.session_id === 'string' && !!input.session_id && !sessionHeld(input.session_id, Date.now());
+      } catch {
+        strict = true;
+      }
+      const text = [reminder(input.prompt, liveEvents(join(home(), 'events'), nowMs()), { strict }), brief, un].filter(Boolean).join('\n\n') || null;
       if (text) {
         process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text } }), () => process.exit(0));
         return;

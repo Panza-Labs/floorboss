@@ -125,7 +125,7 @@ test('browser sends: the browser may click only inside a send window the approva
   triage(H); draftApprove(H);
   const list = cli(H, 'event-outreach', ['send-list', '--event', H.slug]);
   assert.equal(list.in_browser, 1, JSON.stringify(list));
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: new Date().toISOString() }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: new Date().toISOString() }));
   assert.equal(guard(H, 'mcp__claude-in-chrome__computer', { action: 'left_click' }, NOW).status, 2, 'no window: the browser only reads during a run');
   assert.match(cli(H, 'event-outreach', ['browser-send', '--event', H.slug], NOW).ERROR, /--said/);
   cli(H, 'event-outreach', ['browser-send', '--event', H.slug, '--said', 'go ahead, send them in Grip'], NOW);

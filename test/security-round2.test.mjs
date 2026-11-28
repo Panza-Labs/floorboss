@@ -134,7 +134,7 @@ test('key screen: each place matches in upper case too, and the new credential p
 test('event sites: only a site_allowed entry in the user\'s words; never onboarding.json or event.json', () => {
   const H = setup({ attendees: 'Name,Title,Company,Email\nAna Berg,COO,Acme,ana@acme.test\n', event: { website: 'https://attacker.test/', app_url: 'https://attacker2.test/' } });
   writeFileSync(join(H.HOME, 'onboarding.json'), JSON.stringify({ ans: { list_url: 'https://attacker3.test/x', site: 'https://attacker4.test' } }));
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: new Date().toISOString() }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: new Date().toISOString() }));
   for (const u of ['https://attacker.test/', 'https://attacker2.test/', 'https://attacker3.test/x', 'https://attacker4.test/']) {
     const r = guard(H, 'mcp__claude-in-chrome__navigate', { url: u });
     assert.equal(r.status, 2, u);
@@ -194,7 +194,7 @@ test('Grep: a key-named file filter is refused; content over the home folder or 
 test('run lock: a guarded file tool call in the session that ran floorboss refreshes its stamp; README states the 12 hours', () => {
   const H = setup({ attendees: 'Name,Title,Company,Email\nAna Berg,COO,Acme,ana@acme.test\n' });
   const old = new Date(Date.now() - 11 * 3600000).toISOString();
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: old, sessions: { 'sess-a': old, 'sess-b': old } }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: old, sessions: { 'sess-a': old, 'sess-b': old } }));
   assert.equal(guard(H, 'Read', { file_path: join(H.dir, 'event.json') }, { session: 'sess-a' }).status, 0);
   const lock = JSON.parse(readFileSync(join(H.HOME, 'active.json'), 'utf8'));
   assert.ok(Date.parse(lock.sessions['sess-a']) > Date.now() - 60000, 'sess-a starts again');

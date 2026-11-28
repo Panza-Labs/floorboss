@@ -161,7 +161,7 @@ test('event site: :8443 never opens as the saved page without a port; a page sav
   const site = (url) => {
     const H = setup({ attendees: 'Name,Title,Company,Email\nAna Berg,COO,Acme,ana@acme.test\n' });
     appendFileSync(join(H.dir, 'ledger.jsonl'), `${JSON.stringify({ at: NOW, type: 'site_allowed', who: 'user', host: 'expo.example', said: `the list is at ${url}`, url })}\n`);
-    writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: new Date().toISOString(), sessions: { s1: new Date().toISOString() } }));
+    writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: new Date().toISOString(), sessions: { s1: new Date().toISOString() } }));
     return (u) => guard(H, 'mcp__claude-in-chrome__navigate', { url: u });
   };
   const plain = site('https://www.expo.example/attendees');
@@ -274,11 +274,13 @@ test('subagent: an agent_id that is a number or an object is a subagent, not the
   for (const id of [undefined, null, '', '  ']) assert.equal(isSubagent({ agent_id: id }), false, JSON.stringify(id));
   const H = setup({ attendees: 'Name,Title,Company,Email\nAna Berg,COO,Acme,ana@acme.test\n' });
   const old = new Date(Date.now() - 2 * 3600e3).toISOString();
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: old, sessions: { 'sess-a': new Date().toISOString() } }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: old, sessions: { 'sess-a': new Date().toISOString() } }));
   for (const agent_id of [5, {}]) {
-    const r = guard(H, 'mcp__x__send_email', { to: 'a@b.test' }, { session: 'sess-b', extra: { agent_id } });
+    // (0.1.8: a subagent of sess-a, the session that ran floorboss.)
+    const r = guard(H, 'mcp__x__send_email', { to: 'a@b.test' }, { session: 'sess-a', extra: { agent_id } });
     assert.equal(r.status, 2, JSON.stringify(agent_id));
     assert.match(r.stderr, /comes from a subagent/);
+    assert.equal(guard(H, 'mcp__x__send_email', { to: 'a@b.test' }, { session: 'sess-b', extra: { agent_id } }).status, 0, `another session's subagent: ${JSON.stringify(agent_id)}`);
   }
   assert.equal(guard(H, 'mcp__x__send_email', { to: 'a@b.test' }, { session: 'sess-b' }).status, 0, 'no agent_id: another session, as before');
 });

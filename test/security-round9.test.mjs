@@ -16,7 +16,7 @@ function home({ config = {}, found = false, lock = true } = {}) {
   const h = mkdtempSync(join(tmpdir(), 'fb-r9-'));
   writeFileSync(join(h, 'config.json'), JSON.stringify(config));
   const now = new Date().toISOString();
-  if (lock) writeFileSync(join(h, 'active.json'), JSON.stringify({ at: now, browser: false, sessions: { [SESSION]: now } }));
+  if (lock) writeFileSync(join(h, 'active.json'), JSON.stringify({ v: 2, at: now, browser: false, sessions: { [SESSION]: now } }));
   if (found) writeFileSync(join(h, 'inventory.json'), JSON.stringify({ setup_servers: ['hubspot', 'gcal', 'gmail'], found: { crm: ['mcp:hubspot'], calendar: ['mcp:gcal'], email: ['mcp:gmail'] } }));
   return h;
 }

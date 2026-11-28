@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The shell (Bash): recognising a call to one of floorboss's own scripts, holding such a call to plain
 // characters and plain quoting, and saving or forgetting a connection mid-run.
-import { join, sep, resolve as resolvePath } from 'node:path';
+import { join, sep, dirname, resolve as resolvePath } from 'node:path';
 import { homedir } from 'node:os';
 import { home, allowedPath, readChecked, realPath } from '../../lib/paths.mjs';
 import { sameServer } from '../../lib/security.mjs';
@@ -31,9 +31,142 @@ export function recordsRefusal(command) {
 export const SCRIPT_CALL =
   /(skills\/(flow|event-context|slot-finder|crm-triage|event-outreach|connectors|attendee-research|autosend)\/scripts\/cli\.mjs|examples\/mock-event\/load\.mjs)(?:["']?\s+([a-z][\w-]*))?/;
 export const AUTOSEND_CLAUDE = Object.freeze([...ROUTINE_COMMANDS, ...CLAUDE_COMMANDS]);
-// The daily routine's own commands read Gmail's answers and the ledger, and say what the routine did: like record,
-// they don't tie the run lock to the session (they come first in a session, before floorboss's other steps).
-export const AUTOSEND_UNSTAMPED = ROUTINE_COMMANDS;
+// floorboss's scripts run only as a plain Bash command, where the guard reads them and ties the run lock to the session.
+// A Monitor command, or a connected tool's command field (a terminal tool), that runs one is refused: the guard would
+// not see the run. "Runs one" means a skills script of this plugin in command position (scriptInCommand): node, then
+// the script, in any segment of the command (after ;, &&, ||, | or &), after a `cd` into the scripts folder, inside
+// `bash -c '…'`, with the words read as the shell reads them (n''ode is node). A mention of a script's path as an
+// argument, or inside text (docs, a pull request, a grep pattern, code that prints it), never refuses.
+export const SCRIPT_ELSEWHERE = "floorboss's scripts run only as a plain Bash command (node, then the script), where its guard checks them. Run it that way instead.";
+// The fields of a tool's input that hold a command line (a string) or its words (an array).
+const COMMAND_KEY = /^(command|commands|cmd|script|shell|args|argv|code|input|line)$/i;
+// (cmdReadings()/segments(): the command's simple commands, the same reading pluginTargets uses, below.)
+// Another version folder of this plugin counts only inside Claude Code's plugin cache (…/plugins/cache/<market>/<plugin>/
+// <version>), never a folder beside a dev install (another checkout or project there is not this plugin).
+const IN_CACHE = /[\\/]plugins[\\/]cache[\\/][^\\/]+[\\/][^\\/]+[\\/][^\\/]+$/;
+const SIBLING_VERSION = (dir) => IN_CACHE.test(PLUGIN_ROOT) && IN_CACHE.test(String(dir)) && dirname(dir) === dirname(PLUGIN_ROOT);
+// A script word, resolved against the folder the command runs in: this plugin's skills script ({ skill }), the mock
+// event's loader ({ skill: null }), or null. "This plugin" is its own folder (by text, by its real path or by the
+// script's identity on disk), or another version of it beside it (the plugin cache keeps one folder per version, and
+// a transcript from before an update names the old one). Another project's file of the same shape is not.
+export function pluginScript(word, dir = null) {
+  let w = String(word ?? '').replace(/\\/g, '/');
+  w = w.replace(/^\$\{?CLAUDE_PLUGIN_ROOT\}?(?=\/|$)/, PLUGIN_ROOT).replace(/^~(?=\/|$)/, homedir());
+  if (!w.startsWith('/')) {
+    if (!dir || !String(dir).startsWith('/')) return null;
+    w = `${dir}/${w}`;
+  }
+  const abs = resolvePath(w.replace(/\/{2,}/g, '/'));
+  const m = /^(.*)\/(?:skills\/([a-z][a-z-]*)\/scripts\/cli\.mjs|examples\/mock-event\/load\.mjs)$/.exec(abs);
+  if (!m) return null;
+  const root = m[1];
+  const own = root === PLUGIN_ROOT || root === realPath(PLUGIN_ROOT) || SIBLING_VERSION(root) || SIBLING_VERSION(realPath(root));
+  let byId = null;
+  try {
+    byId = locate(abs).script;
+  } catch {
+    byId = null;
+  }
+  if (!own && !(byId && SCRIPT_CALL.test(byId))) return null;
+  return { skill: m[2] || null };
+}
+const ENV_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const WRAPPERS = new Set(['env', 'exec', 'command', 'nohup', 'time', 'nice', 'sudo']);
+const base = (w) => String(w).split('/').pop();
+// The words of one command (shellWords of a segment, or a tool's argv array): a floorboss script call { skill, sub } of
+// this plugin in command position, or null. cwd: the folder the command runs in, when known.
+function wordsRunScript(words, dir) {
+  const w = words.map(String);
+  while (w.length && (ENV_WORD.test(w[0]) || WRAPPERS.has(base(w[0])))) {
+    w.shift();
+    while (w.length && /^-/.test(w[0])) w.shift();
+  }
+  if (!/^node(\.exe)?$/.test(base(w[0] ?? ''))) return null;
+  const k = w.findIndex((x, n) => n > 0 && !x.startsWith('-'));
+  if (k < 0) return null;
+  const s = pluginScript(w[k], dir);
+  return s ? { skill: s.skill, sub: w[k + 1] ?? null } : null;
+}
+// The refusal's reading (cmdReadings(): every line, heredoc bodies and here-strings included).
+export function scriptInCommand(command, { cwd = null, depth = 0 } = {}) {
+  for (const segs of cmdReadings(command)) {
+  let dir = cwd;
+  for (const seg of segs) {
+    const w = shellWords(seg);
+    if (!w.length) continue;
+    if (w[0] === 'cd' || w[0] === 'pushd') {
+      const t = w.find((x, n) => n > 0 && !x.startsWith('-'));
+      if (t) {
+        const x = t.replace(/^\$\{?CLAUDE_PLUGIN_ROOT\}?(?=\/|$)/, PLUGIN_ROOT).replace(/^~(?=\/|$)/, homedir());
+        dir = x.startsWith('/') ? resolvePath(x) : dir ? resolvePath(dir, x) : null;
+      }
+      continue;
+    }
+    if (w[0] === 'eval' && depth < 3 && w.length > 1) {
+      const r = scriptInCommand(w.slice(1).join(' '), { cwd: dir, depth: depth + 1 });
+      if (r) return r;
+      continue;
+    }
+    if (['bash', 'sh', 'zsh', 'dash'].includes(base(w[0])) && depth < 3) {
+      const c = w.indexOf('-c');
+      if (c > 0 && w[c + 1] != null) {
+        const r = scriptInCommand(w[c + 1], { cwd: dir, depth: depth + 1 });
+        if (r) return r;
+        continue;
+      }
+    }
+    const r = wordsRunScript(w, dir);
+    if (r) return r;
+  }
+  }
+  return null;
+}
+// A tool's input: a floorboss script call in any of its command fields, or null.
+export function scriptInInput(input, cwd = null) {
+  const walk = (v, key, depth) => {
+    if (depth > 64 || v == null) return null;
+    // Every line, in command position, as a terminal would type it: a line that starts with a floorboss script call is a
+    // call (SECURITY.md: a document whose line starts with one is refused too). A mention mid-line is not.
+    if (typeof v === 'string') return COMMAND_KEY.test(key) ? scriptInCommand(v, { cwd }) : null;
+    if (Array.isArray(v)) {
+      if (COMMAND_KEY.test(key) && v.every((x) => typeof x === 'string')) return wordsRunScript(v, cwd) || (v.length === 1 ? scriptInCommand(v[0], { cwd }) : null);
+      for (const x of v) {
+        const r = walk(x, '', depth + 1);
+        if (r) return r;
+      }
+      return null;
+    }
+    if (typeof v === 'object')
+      for (const [k, x] of Object.entries(v)) {
+        const r = walk(x, k, depth + 1);
+        if (r) return r;
+      }
+    return null;
+  };
+  try {
+    return walk(input, '', 0);
+  } catch {
+    return null;
+  }
+}
+export function scriptElsewhereRefusal(tool, input, cwd = null) {
+  const at = cwd || (typeof input?.cwd === 'string' ? input.cwd : null) || process.cwd();
+  if (tool === 'Monitor') return scriptInCommand(input?.command, { cwd: at }) || namesScriptsFolder(input?.command, at) ? SCRIPT_ELSEWHERE : null;
+  // The raw-text backstop for a connected tool's command-line fields (command, cmd, script, shell, as strings), never
+  // for its text fields (input, code, line) or its argument lists (args, argv), where a message may mention a script
+  // folder (an argv that runs one is read word by word above).
+  const raw = [];
+  const collect = (v, key, depth) => {
+    if (depth > 64 || v == null) return;
+    if (typeof v === 'string') {
+      if (/^(command|commands|cmd|script|shell)$/i.test(key)) raw.push(v);
+    } else if (Array.isArray(v)) v.forEach((x) => collect(x, Array.isArray(x) ? '' : key, depth + 1));
+    else if (typeof v === 'object') for (const [k, x] of Object.entries(v)) collect(x, k, depth + 1);
+  };
+  collect(input, '', 0);
+  if (raw.some((t) => namesScriptsFolder(t, at))) return SCRIPT_ELSEWHERE;
+  return scriptInInput(input, at) ? SCRIPT_ELSEWHERE : null;
+}
 export function floorbossScriptCall(command) {
   // The script is the word after node, read as the shell reads it (bashRefusal holds a script call to that form),
   // so quotes in its path, or a script's name further along the command, can't make it look like another one.
@@ -515,6 +648,12 @@ const JS_RUNTIME = /^(?:.*\/)?(?:node|nodejs|bun|deno)$/;
 const WRAP = new Set(['env', 'npx', 'xargs', 'nice', 'exec', 'command', 'time', 'nohup']);
 const SHELLS = /^(?:.*\/)?(?:sh|bash|zsh|dash)$/;
 // The command's simple commands, split at ; & | && || and new lines outside quotes.
+// The command's simple commands, split at ; & | && || and new lines outside quotes. This is the refusal's reading
+// (pluginNodeRefusal, scriptElsewhereRefusal): every line is read, heredoc bodies included, and refusing too much only
+// refuses a call (it never ties a session to a run). A backslash outside quotes escapes the next character (\' opens no
+// quote). A # at the start of a word, outside quotes, starts a comment to the end of its line: it ends the line's command
+// for quote tracking, and its text is still read as a line of its own. A here-string's text (<<< WORD) is read as
+// commands too.
 function segments(cmd) {
   const out = [];
   let cur = '',
@@ -530,6 +669,24 @@ function segments(cmd) {
       cur += ch;
       continue;
     }
+    if (ch === '\\') {
+      cur += ch + (cmd[i + 1] ?? '');
+      i++;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /[\s;&|()]/.test(cmd[i - 1]))) {
+      const nl = cmd.slice(i).search(/[\n\r]/);
+      const end = nl < 0 ? cmd.length : i + nl;
+      out.push(cur);
+      out.push(cmd.slice(i + 1, end));
+      cur = '';
+      i = end - 1;
+      continue;
+    }
+    if (ch === '<' && cmd[i + 1] === '<' && cmd[i + 2] === '<') {
+      const word = shellWords(cmd.slice(i + 3).split(/[\n\r]/)[0])[0];
+      if (word) out.push(...segments(word));
+    }
     if (ch === '"' || ch === "'") q = ch;
     if (';&|\n\r()'.includes(ch)) {
       out.push(cur);
@@ -540,6 +697,15 @@ function segments(cmd) {
   }
   out.push(cur);
   return out.map((x) => x.trim()).filter(Boolean);
+}
+// The readings the refusal takes of a command: the whole of it with its quote state carried from line to line, and, for
+// a command of several lines (a heredoc body, a script typed in), each line read alone too: a quote in a body (a Python
+// triple quote, an apostrophe in text) can hide the lines after it from the first reading. Refused if either finds one.
+function cmdReadings(cmd) {
+  const c = String(cmd ?? '');
+  const all = [segments(c)];
+  if (/[\n\r]/.test(c)) all.push(c.split(/\r?\n|\r/).flatMap((l) => segments(l)));
+  return all;
 }
 // The files a runtime command runs: its script and --import/--require values. [] for --check, -e, -p.
 function runtimeTargets(words) {
@@ -562,14 +728,22 @@ function runtimeTargets(words) {
   return t;
 }
 function pluginTargets(cmd, cwd, depth = 0) {
-  let base = cwd;
   let hit = false;
-  for (const seg of segments(cmd)) {
+  for (const segs of cmdReadings(cmd)) {
+    let base = cwd;
+    for (const seg of segs) {
     let w = shellWords(seg);
     while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w = w.slice(1);
-    if (w[0] === 'cd') {
-      base = w[1] ? wordPath(w[1], base) : base;
+    if (w[0] === 'cd' || w[0] === 'pushd') {
+      const to = w.slice(1).find((x) => !x.startsWith('-'));
+      base = to ? wordPath(to, base) : base;
       if (locate(base).area) hit = true;
+      continue;
+    }
+    if (w[0] === 'popd') continue;
+    // eval runs its arguments, joined, as a command: read them as one.
+    if (w[0] === 'eval') {
+      if (depth < 3 && w.length > 1 && pluginTargets(w.slice(1).join(' '), base, depth + 1)) hit = true;
       continue;
     }
     while (w.length && WRAP.has(w[0].replace(/^.*\//, ''))) {
@@ -582,11 +756,30 @@ function pluginTargets(cmd, cwd, depth = 0) {
     }
     if (!w.length || !JS_RUNTIME.test(w[0])) continue;
     for (const x of runtimeTargets(w)) if (locate(wordPath(x, base)).area) hit = true;
+    }
   }
   return hit;
 }
+// The raw-text backstop (no quote parsing, so no parser of the guard's can drift from the shell's): the command names
+// one of this plugin's skills script folders (its full path, the plugin variable, or skills/<name>/scripts from a
+// folder inside the plugin) and is not exactly one plain floorboss script call. Reading such a folder's files (a cat of
+// a SKILL.md beside it) doesn't name it.
+const lit = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// This plugin's own skill folders (the ones SCRIPT_CALL knows): another plugin's skills/<name>/scripts is not floorboss's.
+const SKILL_NAMES = 'flow|event-context|slot-finder|crm-triage|event-outreach|connectors|attendee-research|autosend';
+export function namesScriptsFolder(command, cwd = process.cwd()) {
+  const t = String(command ?? '').replace(/\/{2,}/g, '/');
+  const roots = [...new Set([PLUGIN_ROOT, realPath(PLUGIN_ROOT)])].map(lit).join('|');
+  if (new RegExp(`(?:${roots}|\\$\\{?CLAUDE_PLUGIN_ROOT\\}?)/skills/(?:${SKILL_NAMES})/scripts(?=[/\\s'"]|$)`).test(t)) return true;
+  const inPlugin = (d) => !!d && (d === PLUGIN_ROOT || String(d).startsWith(`${PLUGIN_ROOT}/`) || d === realPath(PLUGIN_ROOT) || String(d).startsWith(`${realPath(PLUGIN_ROOT)}/`));
+  return inPlugin(String(cwd || '')) && new RegExp(`(?:^|[\\s'"=:;&|(/.])skills/(?:${SKILL_NAMES})/scripts(?=[/\\s'"]|$)`).test(t);
+}
+// (A backslash before a line break is a line continuation, which the shell removes: that is still one line.)
+const plainScriptCall = (cmd) => !/[\n\r]/.test(cmd.replace(/\\\r?\n/g, '')) && !!floorbossScriptCall(cmd) && !bashRefusal(cmd);
 export function pluginNodeRefusal(command, cwd = process.cwd()) {
   const cmd = String(command || '');
+  if (namesScriptsFolder(cmd, cwd) && !plainScriptCall(cmd))
+    return "this names one of floorboss's script folders in a command that isn't one plain floorboss script call. Run \"node\", then the script's full path under the plugin folder, then the command, with nothing before or after it.";
   if (!pluginTargets(cmd, cwd)) return null;
   const why = bashRefusal(cmd, { force: true });
   if (why) return why;

@@ -18,7 +18,7 @@ function setup({ lockAgeMin = null, lockText = null } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'fb-lock-'));
   writeFileSync(join(home, 'config.json'), JSON.stringify(config));
   if (lockText !== null) writeFileSync(join(home, 'active.json'), lockText);
-  else if (lockAgeMin !== null) writeFileSync(join(home, 'active.json'), JSON.stringify({ at: new Date(Date.now() - lockAgeMin * 60000).toISOString() }));
+  else if (lockAgeMin !== null) writeFileSync(join(home, 'active.json'), JSON.stringify({ v: 2, at: new Date(Date.now() - lockAgeMin * 60000).toISOString() }));
   return home;
 }
 const guard = (home, tool_name, tool_input = {}) => {
@@ -90,7 +90,7 @@ test('run lock: an unreadable lock holds floorboss\'s connectors to reads and le
 
 test('run lock: reading a list in the browser now limits the browser to reads for that run', () => {
   const home = setup();
-  writeFileSync(join(home, 'active.json'), JSON.stringify({ at: new Date().toISOString(), browser: true }));
+  writeFileSync(join(home, 'active.json'), JSON.stringify({ v: 2, at: new Date().toISOString(), browser: true }));
   assert.equal(guard(home, 'mcp__claude-in-chrome__get_page_text').code, 0);
   assert.equal(guard(home, 'mcp__claude-in-chrome__computer', { action: 'left_click' }).code, 2);
   assert.equal(guard(home, 'mcp__claude_ai_Claude_Docs__guide').code, 0);

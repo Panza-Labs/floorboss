@@ -383,7 +383,8 @@ own is in `hooks/hooks.json`:
   authorisation for unattended drafts; otherwise it reads two file names and ends.
 - `hooks/guard.mjs` also runs when a session ends, to close that session's run lock.
 - `hooks/remind.mjs` reads each message you type and, when it sounds like a report on outreach ("Ana
-  replied"), reminds Claude to record it. It never blocks a message.
+  replied"), reminds Claude to record it. In a session that never ran floorboss, it does so only when the
+  message also names the event or someone on its list. It never blocks a message.
 - floorboss's scripts start only Node.js with floorboss's own scripts, and the outbox command opens the
   page with your system's `open` (`xdg-open` on Linux, `explorer` on Windows).
 - Two things can run outside Claude Code, each only if you install it yourself from your own terminal: the
@@ -910,9 +911,9 @@ connections that passed their test), `onboarding.json` (your answers), `inventor
 in your Claude setup) and your profile in `context/<name>/` (who you want to meet, what you offer, your
 voice). Next to them: `work/`, floorboss's scratch folder for the answers and files Claude writes during a
 run (which event the run is about, the answer to the last question; safe to delete between runs);
-`active.json`, the run lock the guard hook reads (it says a floorboss run is under way and in which Claude
-session; for any other session it lapses 30 minutes after floorboss last ran a script, and the "Safety
-notes" below say how long it holds); a few
+`active.json`, the run lock the guard hook reads (it says which Claude sessions ran floorboss, and the "Safety
+notes" below say how long it holds; it never limits another session. A call naming no session stays held for at most
+30 minutes after floorboss's last script); a few
 short-lived window files (`browser-send.json`, `crm-log-window.json`, `enrich-window.json`) that hold what
 you agreed to for the next minutes; and `.private`, an empty marker saying floorboss has already made the
 folder readable only by you. The mock event keeps its own profile, settings and answers in its own folder,
@@ -989,10 +990,10 @@ private claude.ai page. Floorboss says which before each of these.
 - The same guard hook checks Claude's own file tools in every session: Claude never reads keys, credentials,
   shell histories or browser profiles, and never edits floorboss's records (config, ledger, approvals, send
   lists, which only its scripts write) with Claude's file tools. In the session that ran floorboss (and in a
-  subagent while a run is live), shell commands are limited to floorboss's own scripts until the session ends,
+  subagent that session started), shell commands are limited to floorboss's own scripts until the session ends,
   since that session has read text from your lists and the web; in other sessions a shell command that isn't
-  one of floorboss's scripts is left to Claude Code's own prompt (unless your own settings allow it). While a
-  run is under way, Claude writes nowhere but floorboss's data folder and the temp folder,
+  one of floorboss's scripts is left to Claude Code's own prompt (unless your own settings allow it). In that
+  session, while a run is under way, Claude writes nowhere but floorboss's data folder and the temp folder,
   the browser opens only LinkedIn profiles, the event apps floorboss knows, your CRM's web app and the event's own site (only a link you gave yourself, when asked where the attendee list
   is), never runs script in a page, and other tools may only read. The list page you gave opens as it is;
   Claude Code asks you before opening any other page of the event's own site, showing its full address. A search over your home folder or
@@ -1000,8 +1001,9 @@ private claude.ai page. Floorboss says which before each of these.
   and so is a search by name for keys or credentials, however its wildcards spell it.
 - The run lock is tied to the Claude session that ran floorboss: text a run read stays in that session, so
   the limits stay until the session ends (`/clear` or a new session lifts them), or at the latest 12 hours
-  after that session's last floorboss step or file tool call. A call from inside a subagent is held to
-  those limits while any session's run lock is live, and never sends, stages a draft, makes a task, looks
+  after that session's last floorboss step or file tool call. No other session is limited: a second chat, or a
+  new one, keeps every tool. A call from inside a subagent is held to those limits only when the session that
+  started it ran floorboss, and never sends, stages a draft, makes a task, looks
   anyone up or opens a browser window: you approve those in the main conversation.
 - The CRM log window (logging sent LinkedIn and app messages in your CRM's web app) is as strict as the send
   window: the browser opens only the CRM's contact, record, search and task pages, types only the listed

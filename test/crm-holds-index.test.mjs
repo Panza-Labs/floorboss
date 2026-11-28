@@ -38,7 +38,7 @@ const env = (H) => ({ ...process.env, FLOORBOSS_HOME: H.HOME, FLOORBOSS_NOW: L }
 const timed = (fn) => { const t0 = process.hrtime.bigint(); const r = fn(); return [Number(process.hrtime.bigint() - t0) / 1e6, r]; };
 const sendList = (H) => timed(() => spawnSync('node', [join(ROOT, 'skills/event-outreach/scripts/cli.mjs'), 'send-list', '--event', H.slug], { env: env(H), encoding: 'utf8' }));
 const guardSend = (H, it) => {
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: L }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: L }));
   return timed(() => spawnSync('node', [join(ROOT, 'hooks/guard.mjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'x', tool_name: 'mcp__gmail__send_email', tool_input: { to: it.to, subject: it.subject, body: it.body } }), env: env(H), encoding: 'utf8' }));
 };
 const listed = (H) => JSON.parse(readFileSync(join(H.dir, 'derived', 'send-list.json'), 'utf8'));

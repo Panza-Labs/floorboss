@@ -18,7 +18,7 @@ export const guard = (HOME, input, { args = [], now = NOW } = {}) =>
   spawnSync('node', [join(ROOT, 'hooks/guard.mjs'), ...args], { input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'sess-run', tool_use_id: `toolu_${Math.random().toString(36).slice(2)}`, ...input }), env: envFor(HOME, { claude: true, now }), encoding: 'utf8' });
 export const held = (HOME) => {
   const nowIso = new Date().toISOString();
-  writeFileSync(join(HOME, 'active.json'), JSON.stringify({ at: nowIso, sessions: { 'sess-run': nowIso } }));
+  writeFileSync(join(HOME, 'active.json'), JSON.stringify({ v: 2, at: nowIso, sessions: { 'sess-run': nowIso } }));
 };
 const bash = (HOME, command, session = 'sess-run') => guard(HOME, { session_id: session, tool_name: 'Bash', tool_input: { command } });
 export const decision = (r) => {
@@ -48,6 +48,8 @@ test('(c) the auto-send script runs in a held session, its Claude Code commands 
   assert.equal(bash(H2, `node ${CLI} routine-status`, 'sess-fresh').status, 0);
   assert.ok(!existsSync(join(H2, 'active.json')) || !JSON.parse(readFileSync(join(H2, 'active.json'), 'utf8')).sessions?.['sess-fresh'], 'routine-status leaves the lock');
   assert.equal(bash(H2, `node ${CLI} readback --event harbor-expo`, 'sess-fresh').status, 0);
+  // (0.1.8 review round 3: the run lock is tied to a session once its floorboss call ran, at PostToolUse, not when it was let through.)
+  guard(H2, { hook_event_name: 'PostToolUse', session_id: 'sess-fresh', tool_name: 'Bash', tool_input: { command: `node ${CLI} readback --event harbor-expo` }, tool_response: { stdout: '{}' } }, { args: ['post'] });
   assert.ok(JSON.parse(readFileSync(join(H2, 'active.json'), 'utf8')).sessions['sess-fresh'], 'readback ties it');
 });
 
@@ -199,8 +201,16 @@ test('(a) create_draft: only the open run\'s draft, exactly as approved, in the 
   assert.deepEqual(cr.map((e) => [e.id, e.touch, e.draft_id, e.who]), [[ana.id, 2, 'r-ana-2', 'guard']]);
   assert.equal(decision(mcp(HOME, 'get_draft', { draftId: 'r-ana-2' })), 'ask');
   for (const bad of [{ draftId: 'r-other' }, { draftId: 'r-ana-2', format: 'full' }, { id: 'r-ana-2' }]) assert.equal(mcp(HOME, 'get_draft', bad).status, 2, JSON.stringify(bad));
-  // Another session, while the run is live: held to reads as before; the exception is the session's own run only.
-  assert.equal(guard(HOME, { session_id: 'sess-other', tool_name: `${GM}create_draft`, tool_input: s.args }).status, 2);
+  // Another session, while the run is live (0.1.8): not held by this run, and the guard makes no decision there; the
+  // exception for the run's draft is the session's own run only, so nothing it does is recorded as the run's draft.
+  {
+    const other = guard(HOME, { session_id: 'sess-other', tool_name: `${GM}create_draft`, tool_input: s.args });
+    assert.equal(other.status, 0);
+    assert.equal(other.stdout, '');
+    const before = ledgerLines(evDir).filter((e) => e.type === 'call_result').length;
+    spawnSync('node', [join(ROOT, 'hooks/guard.mjs'), 'post'], { input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 'sess-other', tool_name: `${GM}create_draft`, tool_input: s.args, tool_response: { id: 'r-other-2', messageId: 'dm9', threadId: 't9999999999999' }, tool_use_id: 'toolu_other' }), env: envFor(HOME, { claude: true }), encoding: 'utf8' });
+    assert.equal(ledgerLines(evDir).filter((e) => e.type === 'call_result').length, before, 'B\'s PostToolUse records no call_result');
+  }
 });
 
 test('(a) a draft for someone with no standing yes is refused: not approved, stopped, or the list changed after the yes', () => {

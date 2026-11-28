@@ -56,7 +56,7 @@ test('message 2 after a skipped message 1: the standing approval no longer count
   assert.equal(listed(H, ana, `${planned}T08:00:00Z`), true, 'on its planned day');
   // The guard's prompt calls it the first message, not follow-up 1.
   const item = read(join(H.dir, 'derived', 'send-list.json')).find((x) => x.id === ana && x.touch === 2);
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: `${planned}T08:00:00Z` }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: `${planned}T08:00:00Z` }));
   const gp = spawnSync('node', [join(ROOT, 'hooks/guard.mjs')], { input: JSON.stringify({ tool_name: 'mcp__gmail__send_email', tool_input: { to: item.to, subject: item.subject, body: item.body } }), env: { ...process.env, FLOORBOSS_HOME: H.HOME, FLOORBOSS_NOW: `${planned}T08:00:00Z` }, encoding: 'utf8' });
   assert.match(gp.stdout, /floorboss: send the first message to/, (gp.stdout || gp.stderr).slice(0, 400));
   assert.doesNotMatch(gp.stdout, /follow-up 1/);

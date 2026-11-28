@@ -16,7 +16,7 @@ const home = (held) => {
   writeFileSync(join(h, 'config.json'), '{"disclaimer_ack":true}');
   if (held) {
     const t = new Date().toISOString();
-    writeFileSync(join(h, 'active.json'), JSON.stringify({ at: t, sessions: { 'sess-run': t } }));
+    writeFileSync(join(h, 'active.json'), JSON.stringify({ v: 2, at: t, sessions: { 'sess-run': t } }));
   }
   return h;
 };

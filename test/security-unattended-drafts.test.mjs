@@ -21,8 +21,8 @@ const env = { PATH: process.env.PATH, HOME, USERPROFILE: HOME, FLOORBOSS_HOME: F
 const guard = (tool_name, tool_input, { session = 's1', extra = {} } = {}) =>
   spawnSync(process.execPath, [join(ROOT, 'hooks/guard.mjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, session_id: session }), env: { ...env, ...extra }, encoding: 'utf8', cwd: base });
 // A session that ran floorboss (its run lock), for "every session".
-const held = () => writeFileSync(join(FB, 'active.json'), JSON.stringify({ at: new Date().toISOString(), sessions: { s1: new Date().toISOString() } }));
-const free = () => writeFileSync(join(FB, 'active.json'), JSON.stringify({ at: '2020-01-01T00:00:00Z', sessions: {} }));
+const held = () => writeFileSync(join(FB, 'active.json'), JSON.stringify({ v: 2, at: new Date().toISOString(), sessions: { s1: new Date().toISOString() } }));
+const free = () => writeFileSync(join(FB, 'active.json'), JSON.stringify({ v: 2, at: '2020-01-01T00:00:00Z', sessions: {} }));
 
 test("Claude's file tools never write floorboss's unattended records", () => {
   for (const f of ['optin/ev.json', 'authorised.jsonl', 'tickets/0b0b0b0b-0000-4000-8000-000000000000.json', 'witness/x/ev--c001.mail.json', 'log.jsonl', 'off', 'followups-installed.json', 'summary-2026-10-13.md', 'running.lock'])

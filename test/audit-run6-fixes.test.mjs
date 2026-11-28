@@ -35,7 +35,7 @@ const sentMark = (H, id, touch, extra = {}, now = NOW) => add(H, { type: 'sent',
 const gate = (H, answers, now = NOW) => cli(H, 'event-outreach', ['gate', '--event', H.slug, '--answers', answers], now);
 const type = (H, text, now = NOW) => guard(H, 'mcp__claude-in-chrome__computer', { action: 'type', text }, now);
 function openWin(H, now) {
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: now }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: now }));
   cli(H, 'event-outreach', ['browser-send', '--event', H.slug, '--said', 'go ahead, send them in Grip'], now);
   guard(H, 'mcp__claude-in-chrome__computer', { action: 'left_click', coordinate: [1, 1] }, now);
   post(H, 'mcp__claude-in-chrome__computer', { action: 'left_click', coordinate: [1, 1] }, now);
@@ -309,7 +309,7 @@ test('a follow-up prompt reports the oldest of the reply checks it needs', () =>
   const it = emailList(H).find((x) => x.touch === 3);
   assert.ok(it, 'listed');
   add(H, { type: 'reply_checked', id: ana, source: 'mailbox', who: 'mailbox' }, later(22, 2));
-  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at: later(22, 2) }));
+  writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: later(22, 2) }));
   const g = guard(H, 'mcp__gmail__send_email', { to: it.to, subject: it.subject, body: it.body }, later(22, 2));
   assert.match(g.stdout, /replies were checked 120 seconds ago/, g.stdout.slice(0, 400) || g.stderr);
 });

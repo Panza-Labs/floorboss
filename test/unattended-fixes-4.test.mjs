@@ -501,7 +501,7 @@ test('V3-B5: the rules this round added each fail a test when taken out', async 
   // R1, R2: a run lock that was ended is no run; one that can't be read is a run, said as unreadable.
   const home = mkdtempSync(join(tmpdir(), 'fb-v3-lock-'));
   inHome({ HOME: home }, () => {
-    writeFileSync(join(home, 'active.json'), JSON.stringify({ at: new Date().toISOString(), ended: true, sessions: {} }));
+    writeFileSync(join(home, 'active.json'), JSON.stringify({ v: 2, at: new Date().toISOString(), ended: true, sessions: {} }));
     assert.equal(ranRecently(Date.now()).active, false, 'ended');
     writeFileSync(join(home, 'active.json'), '{"at": "2026-10-13T0');
     assert.deepEqual([ranRecently(Date.now()).active, ranRecently(Date.now()).unreadable], [true, true], 'unreadable');

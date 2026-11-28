@@ -102,7 +102,7 @@ test('"never contacted" is a fact, not a stop; a no-poach account holds; short u
   const B = setup({ attendees: 'Name,Title,Company,Email\nAna Berg,COO,Acme,\n', event: { app_name: 'Grip' }, settings: { sending: { channels: ['app'], followups: 'scheduled' }, app_note_times: 'in_app', app_note_event_name: false, app_note_optout: false } });
   triage(B); draftApprove(B);
   cli(B, 'event-outreach', ['send-list', '--event', B.slug]);
-  writeFileSync(join(B.HOME, 'active.json'), JSON.stringify({ at: NOW }));
+  writeFileSync(join(B.HOME, 'active.json'), JSON.stringify({ v: 2, at: NOW }));
   cli(B, 'event-outreach', ['browser-send', '--event', B.slug, '--said', 'go ahead']);
   const r = spawnSync('node', [join(ROOT, 'hooks/guard.mjs')], { input: JSON.stringify({ tool_name: 'mcp__claude-in-chrome__computer', tool_input: { action: 'type', text: 'Hi, quick one' } }), env: { ...process.env, FLOORBOSS_HOME: B.HOME, FLOORBOSS_NOW: NOW }, encoding: 'utf8' });
   // Typed text must be a listed note exactly (or a listed person's name): part of a note, or a note edited

@@ -412,6 +412,8 @@ test('C4/C7: what keeps a due follow-up from going in is said: floorboss in use 
   {
     const H = clone(BASE);
     assert.equal(hook(H, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: scriptCmd('event-outreach', 'status', '--event', H.slug) }, session_id: 's-open', tool_use_id: 'o1' }, { now: D13 }).code, 0);
+    // (0.1.8 review round 3: the run lock is tied to a session once its floorboss call ran, at PostToolUse, not when it was let through.)
+    hook(H, { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: scriptCmd('event-outreach', 'status', '--event', H.slug) }, tool_response: { stdout: '{}' }, session_id: 's-open', tool_use_id: 'o1' }, { args: ['post'], now: D13 });
     const r = launch(H, D13);
     assert.equal(r.status, 0, r.stderr);
     const w = logOf(H).filter((e) => e.type === 'waiting');
@@ -727,7 +729,7 @@ test('R3-6: a person held for timing only is tried again at the next hour; a hol
 test('R3-7: the launcher waits only when floorboss ran something in the last 30 minutes, never for a session merely left open', () => {
   const fakeAt = (H, minutesAgo) => {
     const at = new Date(Date.now() - minutesAgo * 60000).toISOString();
-    writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ at, browser: false, sessions: { 's-open': at } }));
+    writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at, browser: false, sessions: { 's-open': at } }));
   };
   // A session that ran floorboss two hours ago is still open (its 12-hour backstop is live): the run goes.
   const H = clone(BASE);

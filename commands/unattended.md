@@ -94,7 +94,7 @@ text, address or thread afterwards means that one waits for them again. Show the
 
 **When `on` or `authorise` ends** (finished, stopped by the user, or stopped on an error), run
 `node "${CLAUDE_PLUGIN_ROOT}/skills/connectors/scripts/cli.mjs" run-end`. It ends floorboss's run lock, which holds the connectors floorboss was given to reads while a run
-is under way (for any other session it lapses on its own 30 minutes after floorboss last ran a script). This session read the
+is under way (it never limits another session. A call naming no session stays held for at most 30 minutes after floorboss's last script.). This session read the
 run's lists and pages, so it stays held to reads, and to writing only floorboss's data folder, until it ends, or at the latest 12 hours after its last floorboss step or file tool call:
 if the user wants those limits off, tell them `/clear` or a new session lifts them. Never edit or delete
 floorboss's files to get past a limit.

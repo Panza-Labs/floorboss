@@ -79,8 +79,8 @@ test('"reach <name> anyway" for someone a coworker holds: the account note names
   assert.match(buildBrief(j, { event: ev, settings: ev.settings, files: {} }), /at Ben Hartley's account Bramble Card/);
 });
 
-test('README: which event comes first, then the reuse question; the run lock lapses for other sessions after 30 minutes', () => {
+test('README: which event comes first, then the reuse question; the run lock never limits another session, and a call naming none stays held 30 minutes at most', () => {
   const md = readFileSync(join(ROOT, 'README.md'), 'utf8').replace(/\s+/g, ' ');
   assert.match(md, /Each run first asks which event it's for \(one already here, or a new one\).*A new event then asks one question, "same setup as last time\?"/);
-  assert.match(md, /for any other session it lapses 30 minutes after floorboss last ran a script/);
+  assert.match(md, /it never limits another session\. A call naming no session stays held for at most 30 minutes after floorboss's last script/);
 });

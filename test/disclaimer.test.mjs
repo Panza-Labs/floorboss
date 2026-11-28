@@ -44,7 +44,7 @@ test('run lock: every command clears it at the end and names the window the code
     if (f === 'unattended.md')
       for (const t of JSON.parse(/allowed-tools: (\[.*\])/.exec(read(join('commands', f)))[1])) assert.doesNotMatch(t, /install|uninstall|unattended\.mjs" on/, t);
     assert.match(s, /scripts\/cli\.mjs" run-end`/, `${f} runs run-end`);
-    assert.match(s, new RegExp(`lapses on its own ${RUN_LOCK_MINUTES} minutes`), `${f} names ${RUN_LOCK_MINUTES} minutes`);
+    assert.match(s, new RegExp(`held for at most ${RUN_LOCK_MINUTES} minutes`), `${f} names ${RUN_LOCK_MINUTES} minutes`);
     assert.match(s, /stays held to reads.*until it ends.*`\/clear` or a new session lifts them/, `${f} says the session stays held`);
     assert.doesNotMatch(s, /delete [^ ]*active\.json/, `${f} never tells Claude to delete the lock`);
   }
