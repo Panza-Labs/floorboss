@@ -9,6 +9,7 @@ import { plural } from '../../../../lib/plural.mjs';
 import { cli, cliHere, step, node, handSend } from './shared.mjs';
 import { plan as researchPlan, companyPlan } from '../../../attendee-research/scripts/plans.mjs';
 import { earlierLine } from './counts.mjs';
+import { writeBrief, briefAgent } from '../../../../lib/briefs.mjs';
 
 // A command's answer as it would come back from its own process (as JSON).
 const here = (out) => JSON.parse(JSON.stringify(out));
@@ -57,28 +58,28 @@ export function researchSteps(x) {
               if_user_says: { skip: 'flow answer --ask company_research --value-file <a file with their words>', means: 'no web research: messages say nothing about the companies themselves' }
             }
           : {}),
+        // Each brief is a file floorboss writes (lib/briefs.mjs, which keeps only fields it can vouch for): the guard
+        // starts the researcher only with one of these, named by the step's one-line prompt. What the CRM says stays with
+        // floorboss: the researcher, which reads the open web, is told only that a company is a customer or partner.
         agents: todo.map((co) => ({
           name: 'floorboss:attendee-researcher',
-          input: {
+          ...briefAgent(writeBrief(e.paths.dir, 'company', companySlug(co.company), {
             mode: 'company',
             company: co.company,
             sender_company: companies.sender_company,
             sender_goal: cfg.goal || null,
             people: co.people,
             ...(co.domain ? { domain: co.domain } : {}),
-            // What the CRM says stays with floorboss (its own script adds it to the brief): the researcher, which reads
-            // the open web, is told only that they're a customer or partner, and the user's own proof lines.
             ...(co.known
               ? {
                   known: {
                     customer: !!co.known.customer,
                     ...(co.known.relation ? { relation: co.known.relation } : {}),
-                    proof: co.known.proof || [],
                     has_crm: !!co.known.has_crm
                   }
                 }
               : {})
-          },
+          })),
           write: fileOf(co.company),
           then: node('attendee-research', 'save-company', '--event', e.event.slug, '--company-slug', companySlug(co.company), '--json-file', fileOf(co.company))
         })),
@@ -130,7 +131,14 @@ export function researchSteps(x) {
             : {}),
           agents: todo.map((p) => ({
             name: 'floorboss:attendee-researcher',
-            input: { id: p.id, name: p.name, title: p.title, company: p.company, segment: p.segment, sources: p.sources },
+            ...briefAgent(writeBrief(e.paths.dir, 'person', p.id, {
+              id: p.id,
+              name: p.name,
+              title: p.title,
+              company: p.company,
+              segment: p.segment,
+              search_budget: p.search_budget
+            })),
             write: join(e.paths.work, `research-${p.id}.json`),
             then: node('attendee-research', 'save', '--event', e.event.slug, '--id', p.id, '--json-file', join(e.paths.work, `research-${p.id}.json`))
           })),

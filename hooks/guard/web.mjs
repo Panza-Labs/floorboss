@@ -1,64 +1,182 @@
 // Copyright 2026 Potrero Ventures LLC
 // SPDX-License-Identifier: Apache-2.0
-// WebFetch and WebSearch during a run: no long or multi-line address or query, and WebFetch only to sites
-// floorboss has a reason to open (event sites the user named, hosts a search returned, companies on the list).
+// WebFetch and WebSearch during a run: no long or multi-line address or query, and WebFetch only to pages floorboss
+// has a reason to open (the list page the user named, event apps, LinkedIn profiles; for the researcher, hosts a
+// search returned and companies on the list), in shapes that carry no data: no query, no fragment, a short path.
 import { readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { home } from '../../lib/paths.mjs';
-import { readUrl, pageKey, hostAllowed, carriesData } from '../../lib/security.mjs';
+import { readUrl, pageKey, carriesData, EVENT_APP_HOSTS } from '../../lib/security.mjs';
 import { readLedger } from '../../lib/ledger.mjs';
 import { writeText } from '../../lib/jsonio.mjs';
+import { withLock } from '../../lib/lock.mjs';
 import { readJsonStrict } from './shared.mjs';
 import { lockNote } from './run.mjs';
 
 // Claude Code's own web tools (WebFetch, WebSearch) during a floorboss run: a link or a search query can carry
-// what Claude read out of the session (an attendee list, a CRM export), so while a run is under way neither
-// takes a long or multi-line address or query, and WebFetch opens only the sites floorboss has a reason to
-// (hostAllowed: LinkedIn profiles, the event apps it knows, CRM web apps and the event sites the user named).
-// The attendee-researcher agent reads the open web for its briefs: it has no file tools, so it holds only the
-// brief it was given, and it keeps any host within the same length limit. Outside a run both are let through.
+// what Claude read out of the session (an attendee list, a CRM export). So while a run is under way neither takes a
+// long or multi-line address or query, a search is at most SEARCH_CAP characters, and WebFetch opens only:
+// - the list page the user named (site_allowed), exactly, or its next pages by number; another page of that site
+//   asks the user, as the browser does; a subdomain of it, a query or a fragment is refused;
+// - the event apps floorboss knows, with no query or fragment and a short plain path;
+// - LinkedIn profiles, /in/<slug>, a slug of letters, digits and hyphens.
+// The attendee-researcher agent reads the open web too: hosts its own searches returned and the companies' own sites
+// (their email domains), the bare host or www. only, no query or fragment, a path of at most RESEARCH_PATH_CAP
+// characters, and a capped number of pages per host for each researcher and per run (webCount). Outside a run both tools are let through.
 export const WEB_TOOLS = new Set(['WebFetch', 'WebSearch']);
 export const WEB_CAP = 300;
+// A search query during a run: a person's name, company and role, or two companies and a product area, fit well
+// under this. A longer one is refused, whoever asks.
+export const SEARCH_CAP = 100;
+// The researcher's page path on a company or seen host (decoded), and an event-app page's path.
+export const PATH_CAP = 120;
+// The researcher's page path on a company or seen host (decoded): a press release's dated slug fits.
+export const RESEARCH_PATH_CAP = 200;
+// A LinkedIn profile slug: names and a short id ("ana-berg-12ab34cd") fit; a sentence doesn't.
+export const SLUG_MAX = 60;
+// What one run may ask of the web (webCount), counted per session that ran floorboss, for 12 hours; the pages per host
+// are counted per researcher agent (each researches one person or company). A research run
+// at its default size is 20 people at 10 searches each and up to 20 company briefs and agenda lookups at a few
+// searches and pages each; the caps leave room for that twice over, and stop a loop that reads or searches on.
+export const WEB_CAPS = { researcherFetches: 600, researcherFetchesPerHost: 25, researcherSearches: 800, mainSearches: 40, mainFetches: 200 };
 // Only floorboss's own researcher, by its full name (Claude Code names a plugin's agent "<plugin>:<agent>"):
 // another plugin's agent of the same name may have file tools, and one named attendee-researcher in a project's
 // own .claude/agents could otherwise claim its web access.
 export const isResearcher = (input) => String(input?.agent_type ?? '') === 'floorboss:attendee-researcher';
-const hostUnder = (host, root) => {
-  const h = String(host || '').toLowerCase(),
-    r = String(root || '')
-      .toLowerCase()
-      .replace(/^www\./, '');
-  return !!r && (h === r || h.endsWith(`.${r}`) || h === `www.${r}`);
-};
-export function webRefusal(tool, input, run = { active: false }, hosts = [], { researcher = false, seen = [], companies = [] } = {}) {
+const bare = (h) =>
+  String(h || '')
+    .toLowerCase()
+    .replace(/^www\./, '');
+const under = (host, root) => host === root || host.endsWith(`.${root}`);
+// A plain path: segments of letters, digits and . _ ~ = - only (as decoded), at most PATH_CAP long.
+const plainPath = (p) => p.length <= PATH_CAP && /^(\/[a-z0-9._~=-]+)*\/?$/.test(p);
+
+// The fixed sites' rules for one address: 'ok', 'ask' (another page of the event's own site), a refusal, or null when
+// the address is on none of them.
+function fixedSite(text, u, { hosts = [], pages = [] }) {
+  const hasQ = text.includes('?'),
+    hasF = text.includes('#');
+  const where = `${u.host}${u.path.slice(0, 40)}`;
+  if (under(u.host, 'linkedin.com')) {
+    if (!/^((www|[a-z]{2})\.)?linkedin\.com$/.test(u.host)) return `WebFetch was asked to open ${u.host}, a LinkedIn subdomain; during a floorboss run it opens LinkedIn profiles at linkedin.com, www. or a two-letter country name only.`;
+    if (hasQ || hasF || !new RegExp(`^/in/[\\p{L}0-9-]{1,${SLUG_MAX}}/?$`, 'u').test(u.path))
+      return `WebFetch was asked to open ${where}${hasQ || hasF ? ' with a query or fragment' : ''}; during a floorboss run it opens only LinkedIn profiles (/in/ and a name of letters (any alphabet), digits and hyphens, at most ${SLUG_MAX}), with nothing after them.`;
+    return 'ok';
+  }
+  if (EVENT_APP_HOSTS.some((r) => under(u.host, r))) {
+    if (hasQ || hasF) return `WebFetch was asked to open ${where} with a query or fragment; during a floorboss run an event app's pages open without one.`;
+    if (!plainPath(u.path)) return `WebFetch was asked to open ${where}, an event-app page whose path is long or not a plain page name; during a floorboss run such a path could carry data.`;
+    return 'ok';
+  }
+  const site = hosts.find((h) => under(u.host, bare(h)));
+  if (!site) return null;
+  if (u.host !== bare(site) && u.host !== `www.${bare(site)}`)
+    return `WebFetch was asked to open ${u.host}, a subdomain of the event site you named (${bare(site)}); during a floorboss run only that site's own list page opens.`;
+  if (hasF) return `WebFetch was asked to open ${where} with a fragment; during a floorboss run the event site's list page opens as you gave it.`;
+  // Pages compared with www. taken off the host on both sides.
+  const nk = (x) => String(x).replace(/^(https?:\/\/)www\./, '$1');
+  const saved = pages.map(nk);
+  const key = nk(pageKey(u));
+  if (!hasQ && saved.includes(key)) return 'ok';
+  // The list's next pages: ?page=2 (or p=, pg=) on the list page, or /page/2 after it.
+  const q = text.slice(text.indexOf('?'));
+  if (hasQ && saved.includes(key) && /^\?(page|p|pg)=\d{1,4}$/i.test(q)) return 'ok';
+  const m = /^(.*)\/page\/\d{1,4}$/.exec(key);
+  if (!hasQ && m && saved.includes(m[1])) return 'ok';
+  if (hasQ)
+    return `WebFetch was asked to open ${where} with a query; during a floorboss run WebFetch opens the event site's list page without one (or its next pages by number). If the list page needs its query, open it in the browser, which asks the user first, or ask the user for the attendee export file.`;
+  if (!plainPath(u.path)) return `WebFetch was asked to open ${where}, a page whose path is long or not a plain page name; during a floorboss run such a path could carry data.`;
+  return 'ask';
+}
+
+export function webRefusal(tool, input, run = { active: false }, sites = [], { researcher = false, seen = [], companies = [], asks = null } = {}) {
   if (!run.active) return null;
+  const s = Array.isArray(sites) ? { hosts: sites, pages: [] } : sites || {};
   const why = 'during a floorboss run, Claude may fetch only event and connector sites; a link can carry data out.';
   const text = String((tool === 'WebSearch' ? input?.query : input?.url) ?? '');
   const what = tool === 'WebSearch' ? 'search query' : 'address';
   const carry = carriesData(text, what);
-  if (carry) return `${carry}, and ${why}${lockNote(run)}`;
-  if (tool === 'WebSearch') return null;
+  if (carry) return `${carry}, and ${why}${lockNote(run, null, { wide: true })}`;
+  if (tool === 'WebSearch')
+    return text.length > SEARCH_CAP
+      ? `that search query is ${text.length} characters long (the limit while floorboss runs is ${SEARCH_CAP}): a search names a person, a company and a role, never what Claude read.${lockNote(run, null, { wide: true })}`
+      : null;
   const u = readUrl(text);
   if (!u || !['http:', 'https:'].includes(u.scheme) || !u.host || u.odd)
-    return `WebFetch was asked to open ${JSON.stringify(text.slice(0, 80))}, which isn't a plain web address floorboss can check, and ${why}${lockNote(run)}`;
-  if (hostAllowed(u, hosts, { crm: false })) return null;
+    return `WebFetch was asked to open ${JSON.stringify(text.slice(0, 80))}, which isn't a plain web address floorboss can check, and ${why}${lockNote(run, null, { wide: true })}`;
+  const fixed = fixedSite(text, u, s);
+  if (fixed === 'ok') return null;
+  if (fixed === 'ask') {
+    if (researcher || !Array.isArray(asks))
+      return `WebFetch was asked to open ${u.host}${u.path.slice(0, 40)}, a page of the event's own site other than the list page you gave; the researcher doesn't open those.`;
+    asks.push(
+      `floorboss: Claude is about to fetch a page on the event's own site, which floorboss can't vouch for:\n\n${u.href.slice(0, 600)}\n\nThe list page you gave opens without asking; this is another page. Allow only if it is the event's attendee or speaker list (or another page of it) and you expected it.`
+    );
+    return null;
+  }
+  if (fixed) return `${fixed}${lockNote(run, null, { wide: true })}`;
   // The researcher reads the open web, but only pages its own searches turned up and the companies' own sites
-  // (their email domains): a page it reads can't send it to a host of the page's choosing.
-  // A host a search returned opens as returned (or with www.); a company's own site opens with its subdomains. A
-  // search can return a bare hosting suffix (trycloudflare.com), and every subdomain under it isn't a page it found.
-  const exact = (h) => {
-    const x = String(h || '')
-      .toLowerCase()
-      .replace(/^www\./, '');
-    const y = String(u.host || '')
-      .toLowerCase()
-      .replace(/^www\./, '');
-    return !!x && x === y;
-  };
-  if (researcher && (seen.some(exact) || companies.some((h) => hostUnder(u.host, h)))) return null;
-  if (researcher)
-    return `WebFetch was asked to open ${u.host}, which none of this run's searches turned up and which isn't the site of a company on the list. The researcher opens only pages its searches found and the companies' own sites, so a page can't send it, or what it holds, somewhere else.`;
-  return `WebFetch was asked to open ${u.host}${u.path.slice(0, 40)}, and ${why} It opens LinkedIn profiles, the event apps floorboss knows and the event sites you named.${lockNote(run, hosts)}`;
+  // (their email domains), each as the bare host or www.: a page it reads can't send it to a host, a subdomain or a
+  // query of the page's choosing.
+  if (researcher) {
+    const h = bare(u.host);
+    if (!(seen.some((x) => bare(x) === h) || companies.some((x) => bare(x) === h)))
+      return `WebFetch was asked to open ${u.host}, which none of this run's searches turned up and which isn't the site of a company on the list (as itself or with www.). The researcher opens only pages its searches found and the companies' own sites, so a page can't send it, or what it holds, somewhere else.`;
+    if (text.includes('?') || text.includes('#'))
+      return `WebFetch was asked to open ${u.host}${u.path.slice(0, 40)} with a query or fragment. The researcher opens pages without one (the address with the part from "?" or "#" taken off), so a link can't carry what it holds.`;
+    if (u.path.length > RESEARCH_PATH_CAP)
+      return `WebFetch was asked to open a page on ${u.host} whose path is ${u.path.length} characters long (the researcher's limit is ${RESEARCH_PATH_CAP}), so a link can't carry what it holds.`;
+    return null;
+  }
+  return `WebFetch was asked to open ${u.host}${u.path.slice(0, 40)}, and ${why} It opens LinkedIn profiles, the event apps floorboss knows and the event list page you named.${lockNote(run, s.hosts || [], { wide: true })}`;
+}
+
+// The run's count of web calls (web-count.json, written by the guard only): the researcher's pages per host and in
+// all, its searches, and the main chat's searches, per session that ran floorboss (key), for 12 hours from the first.
+// Counted when the call is let through. A count it can't take (the file busy past a few seconds, or unreadable)
+// refuses the call: it fails closed.
+const COUNT_MS = 12 * 3600 * 1000;
+const countPath = () => join(home(), 'web-count.json');
+export function webCount({ tool, researcher = false, key = 'none', host = '', agent = '', nowMs = Date.now() }) {
+  const k = String(key || 'none').slice(0, 120);
+  const h = bare(host);
+  const fetch = tool === 'WebFetch';
+  const a = String(agent || 'none').slice(0, 80);
+  let said = null;
+  try {
+    withLock(
+      'web-count',
+      () => {
+        const v = readJsonStrict(countPath(), {});
+        const runs = Object.fromEntries(Object.entries(v?.runs || {}).filter(([, r]) => Number(r?.since) > nowMs - COUNT_MS && Number(r?.since) <= nowMs + 60000));
+        const r = { since: nowMs, fetches: 0, searches: 0, main_searches: 0, main_fetches: 0, agents: {}, ...(runs[k] || {}) };
+        r.agents = Object.fromEntries(Object.entries(r.agents || {}).slice(-500));
+        if (fetch && !researcher) {
+          if (r.main_fetches >= WEB_CAPS.mainFetches) said = `this chat has opened ${r.main_fetches} pages with WebFetch in this run (the limit is ${WEB_CAPS.mainFetches} in 12 hours)`;
+          else r.main_fetches++;
+        } else if (fetch) {
+          if (r.fetches >= WEB_CAPS.researcherFetches) said = `the researcher has read ${r.fetches} pages in this run (the limit is ${WEB_CAPS.researcherFetches} in 12 hours)`;
+          else if ((r.agents[a]?.[h] || 0) >= WEB_CAPS.researcherFetchesPerHost)
+            said = `this researcher has read ${r.agents[a][h]} pages from ${h} (the limit is ${WEB_CAPS.researcherFetchesPerHost} a site for each researcher)`;
+          else {
+            r.fetches++;
+            r.agents[a] = { ...(r.agents[a] || {}), [h]: (r.agents[a]?.[h] || 0) + 1 };
+          }
+        } else if (researcher) {
+          if (r.searches >= WEB_CAPS.researcherSearches) said = `the researcher has run ${r.searches} searches in this run (the limit is ${WEB_CAPS.researcherSearches} in 12 hours)`;
+          else r.searches++;
+        } else if (r.main_searches >= WEB_CAPS.mainSearches) said = `this chat has run ${r.main_searches} web searches in this run (the limit is ${WEB_CAPS.mainSearches} in 12 hours)`;
+        else r.main_searches++;
+        if (said) return;
+        runs[k] = r;
+        writeText(countPath(), JSON.stringify({ runs }));
+      },
+      { waitMs: 4000, staleMs: 3000 }
+    );
+  } catch (e) {
+    return `floorboss couldn't count this run's web calls (${String(e?.message || e).slice(0, 120)}), so it holds them`;
+  }
+  return said ? `${said}, so a loop can't carry what Claude read out bit by bit. A new chat starts the count again` : null;
 }
 
 // The hosts this run's web searches turned up (recorded after each search, by the PostToolUse hook), for 12 hours.

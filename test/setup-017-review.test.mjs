@@ -56,23 +56,11 @@ test('R2. without auto-send (no Gmail drafts, or LinkedIn only): the question sa
 });
 
 test('R3. an inventory saved by 0.1.6 (no email_send): never "can\'t send"; the scan runs again', async () => {
-  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
+  const { writeFileSync, readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const { execFileSync } = await import('node:child_process');
-  // The base code's scan (0b64fc8), as a 0.1.6 install saved it.
-  const dir = mkdtempSync(join(tmpdir(), 'fb-base-scan-'));
-  const root = new URL('..', import.meta.url).pathname;
-  for (const f of ['skills/event-context/scripts/scan.mjs', 'lib/security.mjs']) {
-    mkdirSync(join(dir, f, '..'), { recursive: true });
-    writeFileSync(join(dir, f), execFileSync('git', ['show', `0b64fc8:${f}`], { cwd: root, encoding: 'utf8' }));
-  }
-  for (const f of execFileSync('git', ['ls-tree', '-r', '--name-only', '0b64fc8', 'lib'], { cwd: root, encoding: 'utf8' }).split('\n').filter((x) => x.endsWith('.mjs'))) {
-    mkdirSync(join(dir, f, '..'), { recursive: true });
-    writeFileSync(join(dir, f), execFileSync('git', ['show', `0b64fc8:${f}`], { cwd: root, encoding: 'utf8' }));
-  }
-  const B = await import(join(dir, 'skills/event-context/scripts/scan.mjs'));
-  const inv = JSON.parse(JSON.stringify(B.summarize([], { tools: GMAIL_DRAFTS })));
+  // The inventory a 0.1.6 install saved for a Gmail that can draft: the base code's scan (0b64fc8) of GMAIL_DRAFTS with
+  // no skills or agents, kept as a file (that commit isn't in the public history).
+  const inv = JSON.parse(readFileSync(new URL('./fixtures/inventory-0.1.6-gmail-drafts.json', import.meta.url), 'utf8'));
   assert.equal(inv.found.email_send, undefined, 'the base inventory has no email_send');
   const s = { inv, ans: { sending_asked: true, sending_channels: ['email'] } };
   const ss = userQ(s, 'send_setup');

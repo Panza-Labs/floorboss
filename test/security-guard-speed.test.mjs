@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mcpScheduleRefusal, plainlyReads, TOO_LARGE } from '../hooks/guard/shell.mjs';
@@ -18,9 +18,20 @@ const fb = join(HOME, '.floorboss');
 mkdirSync(join(fb, 'unattended'), { recursive: true });
 mkdirSync(join(HOME, 'Library', 'LaunchAgents'), { recursive: true });
 mkdirSync(join(base, 'proj'), { recursive: true });
+// 0.1.10: a folder of 70 launchd files of 255 KB each, none naming floorboss, handed to launchctl in a chat with no
+// floorboss run. The guard reads at most 16 MB and 300 ms of them, then refuses the command as not checked.
+const bigPlists = join(base, 'big-plists');
+mkdirSync(bigPlists, { recursive: true });
+for (let i = 0; i < 70; i++) writeFileSync(join(bigPlists, `j${i}.plist`), `<?xml version="1.0"?>\n<plist version="1.0"><dict><key>Label</key><string>com.example.big</string><key>X</key><string>${'a'.repeat(255 * 1024)}</string></dict></plist>\n`);
 const env = { PATH: process.env.PATH, HOME, USERPROFILE: HOME, FLOORBOSS_HOME: fb, CLAUDE_PLUGIN_ROOT: ROOT, FLOORBOSS_TEST: '1', CLAUDE_CONFIG_DIR: join(HOME, '.claude') };
+// An input given as already-written JSON (raw(…)) goes in as it is: on Node 22, JSON.stringify of 5,000 nested arrays
+// overflows the stack in the test itself, before the guard sees anything.
+const RAW = Symbol('raw JSON');
+const raw = (json) => ({ [RAW]: json });
 function guard(tool, input, extraEnv = {}) {
-  const body = JSON.stringify({ tool_name: tool, tool_input: input, session_id: 's-t', cwd: join(base, 'proj') });
+  const body = input?.[RAW] !== undefined
+    ? JSON.stringify({ tool_name: tool, tool_input: null, session_id: 's-t', cwd: join(base, 'proj') }).replace('"tool_input":null', () => `"tool_input":${input[RAW]}`)
+    : JSON.stringify({ tool_name: tool, tool_input: input, session_id: 's-t', cwd: join(base, 'proj') });
   const t0 = performance.now();
   const r = spawnSync(process.execPath, [join(ROOT, 'hooks/guard.mjs')], { input: body, env: { ...env, ...extraEnv }, encoding: 'utf8', cwd: join(base, 'proj'), timeout: 60000, maxBuffer: 1 << 26 });
   return { ms: performance.now() - t0, code: r.status, sig: r.signal, err: (r.stderr || '').trim(), bytes: body.length };
@@ -33,6 +44,8 @@ const WORST = {
   '5 MB: 1,900 strings of prose, write tool': ['mcp__notion__notion-create-pages', { pages: Array(1900).fill('lorem ipsum dolor sit amet. '.repeat(95)) }, 2],
   '5 MB: 100,000 short strings, write tool': ['mcp__sheets__update_values', { values: Array(1000).fill(Array(100).fill('lorem ipsum dolor sit amet lorem ipsum dolor sit')) }, 2],
   '5 MB of numbers, write tool': ['mcp__sheets__update_values', { values: Array(1000).fill(Array(1000).fill(1234)) }, 2],
+  'a Glob over 2,000 characters (brace spellings and a long name)': ['Glob', { pattern: '**/{a,b}'.repeat(6) + 'x'.repeat(2000) + '.json' }, 2],
+  'a Glob of "**/" twelve times and two letters': ['Glob', { pattern: '**/'.repeat(12) + 'zz' }, 0],
   '1.9 MB of prose, write tool': ['mcp__notion__notion-create-pages', { pages: Array(700).fill('lorem ipsum dolor sit amet. '.repeat(95)) }, 0],
   '10 deep paths, write tool': ['mcp__filesystem__write_files', { paths: Array(10).fill(deepPath) }, 0],
   '200 deep paths (820 KB), write tool': ['mcp__filesystem__write_files', { paths: Array(200).fill(deepPath) }, 0],
@@ -45,9 +58,11 @@ const WORST = {
   'prose with slashes, one 300 KB string': ['mcp__notion__notion-create-pages', { content: 'and/or see a/b/c '.repeat(17600) }, 0],
   'prose with slashes, 200 strings of 4,000 characters': ['mcp__notion__notion-create-pages', { pages: Array(200).fill('a/b/c and/or '.repeat(307)) }, 0],
   '500 long URLs': ['mcp__sheets__update_values', { values: Array(500).fill('https://example.com/' + 'seg/'.repeat(60)) }, 0],
-  '5,000 levels of nesting, tool of no known kind': ['mcp__x__y', JSON.parse('['.repeat(5000) + '"x"' + ']'.repeat(5000)), 2],
-  '5,000 levels of nesting, read tool': ['mcp__x__get_y', JSON.parse('['.repeat(5000) + '"x"' + ']'.repeat(5000)), 0],
+  '5,000 levels of nesting, tool of no known kind': ['mcp__x__y', raw('['.repeat(5000) + '"x"' + ']'.repeat(5000)), 2],
+  '5,000 levels of nesting, read tool': ['mcp__x__get_y', raw('['.repeat(5000) + '"x"' + ']'.repeat(5000)), 0],
   '40,000 mentions of launchctl and no start word (1.2 MB)': ['mcp__term__start_process', { command: 'launchctl print x; launchctl list; '.repeat(34000) }, 0],
+  'launchctl handed a folder of 70 launchd files of 255 KB, no floorboss run': ['Bash', { command: `launchctl load ${bigPlists}` }, 2],
+  'launchctl handed those 70 files by name, a terminal tool': ['mcp__term__start_process', { command: `launchctl load ${bigPlists}/*.plist` }, 2],
   '60 short paths that name the unattended folder, write tool': ['mcp__filesystem__write_files', { paths: Array.from({ length: 60 }, (_, i) => `/srv/proj/unattended/${i}.md`) }, 2],
   // Into a folder launchd loads from, where the text written is read by the launchd-file rule.
   '160,000 plain letters into a launchd folder, Write': ['Write', { file_path: join(HOME, 'Library', 'LaunchAgents', 'com.example.big.plist'), content: 'a'.repeat(160000) }, 0],

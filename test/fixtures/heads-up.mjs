@@ -3,7 +3,7 @@
 // Company and people research starts with a heads-up (the company_briefs step, which names the companies and says "skip"
 // stops it), not a question. These helpers run a persona to that heads-up, let the test say its words there the way the
 // user would (flow answer --ask company_research), then run on to the end.
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { drive, cli } from '../sims/lib/driver.mjs';
 
@@ -35,6 +35,6 @@ export function throughHeadsUp(H, persona, act, opts = {}) {
   const up = toHeadsUp(H, persona, opts);
   act(up);
   const ran = [];
-  const run = drive(H, persona, { maxSteps: 200, ...opts, onStep: (s) => { if (s.agents) ran.push(...s.agents.filter((a) => /researcher/.test(a.name)).map((a) => ({ step: s.step, ...a.input }))); } });
+  const run = drive(H, persona, { maxSteps: 200, ...opts, onStep: (s) => { if (s.agents) ran.push(...s.agents.filter((a) => /researcher/.test(a.name)).map((a) => ({ step: s.step, ...(a.input ?? JSON.parse(readFileSync(a.input_file, 'utf8'))) }))); } });
   return { ...run, slug: up.event, up, ran, companiesResearched: ran.filter((r) => r.mode === 'company').map((r) => r.company), peopleResearched: ran.filter((r) => r.mode !== 'company' && r.name).map((r) => r.name) };
 }

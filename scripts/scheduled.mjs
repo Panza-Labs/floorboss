@@ -35,7 +35,7 @@ import { join } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
-import { home, readChecked } from '../lib/paths.mjs';
+import { home, readChecked, eventDir } from '../lib/paths.mjs';
 import { nowMs } from '../lib/clock.mjs';
 import { todayKeyIn, addDays, wallParts, isValidZone } from '../lib/tz.mjs';
 import { readJson, writeJson, writeText } from '../lib/jsonio.mjs';
@@ -77,6 +77,8 @@ import {
   logEntries,
   unclearDrafts,
   writeSummary,
+  summaryDays,
+  summaryDayer,
   dayOf,
   sha256,
   otherChannelPeople,
@@ -423,13 +425,37 @@ export function followupsDue(now = nowMs(), log = null, { anyHour = false } = {}
   // one person the guard keeps refusing never stops every run before the people after them, and a person held because
   // something came in doesn't start a model run every hour. A hold for timing only (retry: a read older than 90
   // seconds, outside the event's hours, a prompt that may be open with the user there) is tried again next hour.
-  const today = dayOf(new Date(now).toISOString());
-  const heldToday = new Set((log || logEntries()).filter((e) => e.type === 'held' && e.session && e.retry !== true && dayOf(e.at) === today).map((e) => `${e.event}:${e.id}:${e.touch}`));
+  // "Today" is the event's day, in its own time zone, as the hours rule and the guard count it: a Mac whose own midnight
+  // falls inside the event's hours would otherwise put a person held that morning back on the tickets that afternoon.
+  // The zone is read from event.json as the guard reads it. An event floorboss can't read, or with no time zone, goes
+  // by the Mac's day.
+  const zones = new Map();
+  const zoneOf = (slug) => {
+    if (!zones.has(slug)) {
+      let zone = null;
+      try {
+        const z = JSON.parse(readFileSync(join(eventDir(slug), 'event.json'), 'utf8'))?.time_zone;
+        if (isValidZone(z)) zone = z;
+      } catch {
+        /* the Mac's day */
+      }
+      zones.set(slug, zone);
+    }
+    return zones.get(slug);
+  };
+  const heldDay = (slug, at) => {
+    const zone = zoneOf(slug);
+    if (!zone) return dayOf(at);
+    const d = new Date(at);
+    return Number.isFinite(d.getTime()) ? todayKeyIn(zone, d) : null;
+  };
+  const heldOnTheirDay = (e) => heldDay(e.event, e.at) === heldDay(e.event, now);
+  const heldToday = new Set((log || logEntries()).filter((e) => e.type === 'held' && e.session && e.retry !== true && heldOnTheirDay(e)).map((e) => `${e.event}:${e.id}:${e.touch}`));
   // Held for timing only by a run earlier today: put after everyone else on the ticket, the least recently tried of
   // them first (by each one's latest timing hold today), so a person whose draft keeps missing its 90 seconds never
   // stops every run before the people after them get theirs, even when they too were held once.
   const retriedToday = new Map();
-  for (const e of (log || logEntries()).filter((x) => x.type === 'held' && x.session && x.retry === true && dayOf(x.at) === today)) {
+  for (const e of (log || logEntries()).filter((x) => x.type === 'held' && x.session && x.retry === true && heldOnTheirDay(x))) {
     const k = `${e.event}:${e.id}:${e.touch}`;
     const at = Date.parse(e.at);
     if (Number.isFinite(at)) retriedToday.set(k, Math.max(retriedToday.get(k) ?? -Infinity, at));
@@ -630,17 +656,22 @@ export function followupsDue(now = nowMs(), log = null, { anyHour = false } = {}
   items.sort((x, y) => (tried(x) === tried(y) ? 0 : tried(x) < tried(y) ? -1 : 1));
   return { items, held, waiting };
 }
+// Each summary the log's latest lines can be on (summaryDays), written again.
+function writeSummaries(now) {
+  const log = logEntries();
+  const dayer = summaryDayer(log);
+  for (const d of summaryDays(now, log, dayer)) writeSummary(d, log, dayer);
+}
 // A held or waiting follow-up is said in the log once for each reason, not every hour or every day: a summary that
 // says the same lines daily teaches its reader to stop reading it. daily: once a day instead (a line about the whole
-// job, such as an update to reinstall for).
-function logHeldOnce(held, now, { type = 'held', daily = false } = {}) {
-  const today = dayOf(new Date(now).toISOString());
-  const seen = new Set(
-    logEntries()
-      .filter((e) => e.type === type && !e.session && (!daily || dayOf(e.at) === today))
-      .map((e) => `${e.event}:${e.id}:${e.touch}:${e.why}`)
-  );
-  for (const h of held) if (!seen.has(`${h.event}:${h.id}:${h.touch}:${oneLine(h.why)}`)) logLine(type, h);
+// job, such as an update to reinstall for). The day is the one the summary says it on: the event's own (summaryDayOf).
+export function logHeldOnce(held, now, { type = 'held', daily = false } = {}) {
+  const log = logEntries();
+  const at = new Date(now).toISOString();
+  const dayer = summaryDayer(log);
+  const day = (e) => (daily ? `:${dayer.of(e)}` : '');
+  const seen = new Set(log.filter((e) => e.type === type && !e.session).map((e) => `${e.event}:${e.id}:${e.touch}:${e.why}${day(e)}`));
+  for (const h of held) if (!seen.has(`${h.event}:${h.id}:${h.touch}:${oneLine(h.why)}${day({ event: h.event, at })}`)) logLine(type, h);
 }
 
 // The launcher's own one-run-at-a-time file (O_EXCL). One left by a run that died is taken away once its process is
@@ -781,10 +812,11 @@ export async function runFollowups() {
   const inst = readPrivate(followupsInstalledFile(), null);
   if (!inst) return 0;
   const now = nowMs();
-  // The day's summary, written whenever something was said in the log (the reminder names this file).
+  // The day's summary, written whenever something was said in the log (the reminder names this file): each day the
+  // log's events are on now, in their own zones.
   const summarise = () => {
     try {
-      writeSummary(dayOf(new Date(nowMs()).toISOString()));
+      writeSummaries(nowMs());
     } catch {
       /* the log still holds it */
     }
@@ -881,7 +913,7 @@ export async function runFollowups() {
       /* gone */
     }
     try {
-      writeSummary(dayOf(new Date(nowMs()).toISOString()));
+      writeSummaries(nowMs());
     } catch {
       /* the log still holds it */
     }

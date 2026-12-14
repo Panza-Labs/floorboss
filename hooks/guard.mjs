@@ -26,11 +26,11 @@
 // under "Reading the guard").
 // First import: floorboss's own process, which reads settings as Claude Code does (lib/harness.mjs).
 import '../lib/own-process.mjs';
-import { existsSync, unlinkSync, openSync, closeSync, mkdirSync, writeFileSync, readFileSync, writeSync } from 'node:fs';
+import { existsSync, unlinkSync, openSync, closeSync, mkdirSync, writeFileSync, readFileSync, writeSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { home, recordFile } from '../lib/paths.mjs';
-import { readRun, stampRun, lockPath, endSession, touchSession, noteAgent, startsRun } from '../lib/runlock.mjs';
-import { bareBrowserTool, readUrl, looksLikeUrl } from '../lib/security.mjs';
+import { readRun, stampRun, lockPath, endSession, touchSession, noteAgent, startsRun, ranBefore } from '../lib/runlock.mjs';
+import { bareBrowserTool, readUrl, looksLikeUrl, carriesData } from '../lib/security.mjs';
 import { eventRecord, oldestReplyCheck, eventDay, addressBusyToday, busyWhy } from '../lib/sendcheck.mjs';
 import { touchBefore } from '../lib/route.mjs';
 // Wording only: a step whose earlier steps were all skipped is the person's first message (owner answer A1).
@@ -58,7 +58,7 @@ const SEND_LOCK_STALE_MS = 60 * 1000;
 // What a call is told while another call holds a lock for one of the person's addresses (a lock left by a guard that
 // died holds it until it is a minute old).
 const SEND_BUSY = 'another call to this person, at this address or another of theirs, is being checked at this moment, or one stopped while it was: try again in a minute.';
-import { isSubagent, inheritedRun, recheckLegacy, resumedRan, subagentRun, unreadableFor, failureRan, heldWhy, OTHERS_FREE, CHECKED_TOOLS, QUIET_TOOLS } from './guard/run.mjs';
+import { isSubagent, inheritedRun, recheckLegacy, resumedRan, subagentRun, unreadableFor, failureRan, heldWhy, lockNote, CHECKED_TOOLS, QUIET_TOOLS } from './guard/run.mjs';
 import { ask, allow, allowUnattended, pendingAsks, blockedSaid, promptId, promptPerson, promptAddr, promptLine, personName, holdHistory, letThroughBefore } from './guard/prompts.mjs';
 import { isBrowser, givenServer } from './guard/connectors.mjs';
 import { testOnItsServer, testContactItem, testPasses, markOnce, nameOfStaged } from './guard/test-calls.mjs';
@@ -66,10 +66,37 @@ import { callNote, enrichNotes, windowUsed, windowAllowed, lookupsGone, enrichPe
 import { listed, listedSends, refusedSends, fullText, stageBatch, recipientShown } from './guard/sends.mjs';
 import { openWindow, openLogWindow, callId, windowKey, browserItems, logItems, KEY_OK, logTyping, noteWhy } from './guard/browser.mjs';
 import { READ_TOOLS, WRITE_TOOLS, fileRefusal, runWriteRefusal, schedulePathRefusal } from './guard/files.mjs';
-import { recordSearchHosts, WEB_TOOLS, webRefusal, knownEventSites, isResearcher, seenHosts, companyHosts } from './guard/web.mjs';
-import { bashRefusal, pluginNodeRefusal, floorbossScriptCall, connectorChange, liftHoldCall, scheduleRefusal, mcpScheduleRefusal, unattendedCall, shellWords, recordsRefusal, scriptElsewhereRefusal, AUTOSEND_CLAUDE } from './guard/shell.mjs';
+import { recordSearchHosts, WEB_TOOLS, webRefusal, knownEventSites, isResearcher, seenHosts, companyHosts, webCount } from './guard/web.mjs';
+import { isBrief, briefFromLine } from '../lib/briefs.mjs';
+// floorboss's own agents, by the names Claude Code gives a plugin's agents ("floorboss:<file name>"), read from the
+// plugin's agents folder.
+const RESEARCHER = 'floorboss:attendee-researcher';
+const OWN_AGENTS = (() => {
+  try {
+    return new Set(
+      readdirSync(new URL('../agents/', import.meta.url))
+        .filter((f) => /^[a-z0-9-]+\.md$/.test(f))
+        .map((f) => `floorboss:${f.slice(0, -3)}`)
+    );
+  } catch {
+    return new Set([RESEARCHER, 'floorboss:outreach-critic', 'floorboss:outreach-writer']);
+  }
+})();
+// The researcher's brief a call names (lib/briefs.mjs): the one-line form's file text, or the exact text pasted, without
+// the line breaks Claude may add at the end. Null when the prompt is neither.
+const researcherBrief = (ti) => {
+  const p = String(ti?.prompt ?? '');
+  const line = briefFromLine(p);
+  if (line != null) return line;
+  return isBrief(p) ? p.replace(/[\r\n]+$/, '') : null;
+};
+import { bashRefusal, pluginNodeRefusal, floorbossScriptCall, connectorChange, liftHoldCall, scheduleRefusal, mcpScheduleRefusal, unattendedCall, shellWords, recordsRefusal, limitsRecordRefusal, scriptElsewhereRefusal, AUTOSEND_CLAUDE } from './guard/shell.mjs';
 import { check } from './guard/check.mjs';
-import { recordPick } from '../lib/autosend/pick.mjs';
+import { recordPick, isApprovalQuestion } from '../lib/autosend/pick.mjs';
+import { recordLimits, markRead, prefilledFixedQuestion } from '../lib/limits.mjs';
+// What a refused AskUserQuestion with floorboss's question and answers filled in is told.
+const PREFILLED = "floorboss's question is answered by the user in the dialog. Ask it again with no answers in the call.";
+import { wideFor, untilWhen, nextLine, noteReading, afterScript, nobodyThere } from './guard/limits.mjs';
 import { remoteTriggerCall, afterRemoteTrigger } from './guard/routine-trigger.mjs';
 import { remoteConfirmCall } from './guard/autosend-remote.mjs';
 import { subagentWhy, draftGoneAsk } from './guard/autosend-gone.mjs';
@@ -96,6 +123,12 @@ export { recordFile };
 
 // The floorboss script calls an unattended run makes, and no others: its flow's next step (--unattended), its run-end,
 // and the CRM judgement the flow asks for.
+// The name a Skill call gives, only when it is text: anything else (an object whose toString is gone) is no name, so the
+// guard never throws on it.
+const skillName = (ti) => {
+  const v = ti?.skill ?? ti?.name;
+  return typeof v === 'string' ? v : '';
+};
 const runStep = (call, command) =>
   (call.skill === 'flow' && ((call.sub === 'next' && shellWords(command).includes('--unattended')) || call.sub === 'run-end')) || (call.skill === 'event-outreach' && call.sub === 'crm-judge');
 
@@ -162,6 +195,24 @@ if (isMain(import.meta.url)) {
       // A lock that can't be read: decided from this session's own record and transcript (guard/run.mjs unreadableFor).
       return r.unreadable ? unreadableFor(input, r, Date.now()) : r;
     };
+    // The launchctl rule's reach (guard/shell.mjs scheduleRefusal): the whole rule in a chat that ran floorboss, with
+    // either answer to the chat limits question (that chat may have read outside text), in a run floorboss's scheduler
+    // started and with nobody there; in any other chat, only launchctl that names floorboss's own job or files. When
+    // it can't be told: the whole rule. "Ran floorboss" counts the record of sessions that ran it (lib/runlock.mjs
+    // ranBefore, kept 14 days), not only the lock's 12-hour window, and a lock that can't be read counts as a run.
+    const wideJobRule = () => {
+      try {
+        if (runToken() || nobodyThere()) return true;
+        const r = subagent ? subagentRun(input, Date.now()) : readRun(Date.now(), session);
+        if (r.unreadable || r.active) return true;
+        const keys = [session, typeof input?.transcript_path === 'string' ? input.transcript_path : null].filter(Boolean);
+        return keys.length > 0 && ranBefore(keys);
+      } catch {
+        return true;
+      }
+    };
+    // The folder the command runs in: the hook input's cwd (the shell's own folder in Claude Code), else the guard's.
+    const shellCwd = typeof input?.cwd === 'string' && input.cwd.startsWith('/') ? input.cwd : process.cwd();
     // A floorboss step that ran (PostToolUse, or PostToolUseFailure when only the script's own exit code or a timeout
     // failed it): the run lock is tied to this session now. Stamped only after the call ran:
     // a call the guard refused, or the user denied at the prompt, ran nothing and stamps nothing. The script stamps the
@@ -204,6 +255,8 @@ if (isMain(import.meta.url)) {
       // Only when the error shows the script ran (its own exit code, or a timeout while it ran: guard/run.mjs failureRan).
       // Not on an interrupt alone: Esc at the prompt looks the same, and a script that was running stamped itself.
       if (toolName === 'Bash' && failureRan(input.error)) stampRan();
+      // A floorboss step that failed: read as reading, unless it never started (lib/limits.mjs).
+      if (toolName === 'Bash') afterScript(input, { failed: true, ran: failureRan(input.error) });
       try {
         if (!subagent && /^mcp__/.test(toolName)) {
           if (runToken()) unattendedAfterMcpFailure(input, clockNow());
@@ -252,6 +305,14 @@ if (isMain(import.meta.url)) {
         } catch {
           /* not recorded: nothing is approved */
         }
+        // The user's answer to floorboss's chat limits question (lib/limits.mjs), the same way: main conversation only,
+        // never in a run nobody is there for, and only for the question exactly as floorboss wrote it. Real time: the
+        // run lock and the chats' reading are kept in real time.
+        try {
+          if (!subagent && !nobodyThere()) recordLimits(home(), input, Date.now());
+        } catch {
+          /* not recorded: the whole-chat limits hold */
+        }
         process.exit(0);
       }
       // A floorboss script call that asked to turn unattended drafts on, to authorise follow-ups, or to let an unattended
@@ -259,6 +320,8 @@ if (isMain(import.meta.url)) {
       // (hooks/guard/unattended.mjs).
       if (toolName === 'Bash') {
         stampRan();
+        // What the step read (lib/limits.mjs): its pending mark settled from its output.
+        afterScript(input, { nowMs: Date.now() });
         // The call ran (or failed): its one-use record, if the command didn't take it, goes (lib/autosend/guard-record.mjs).
         try {
           dropRecordOf(home(), input.tool_use_id);
@@ -313,8 +376,15 @@ if (isMain(import.meta.url)) {
     // scan counted a reminder's text as a floorboss run. A session that really ran floorboss stays stamped.
     if (input?.hook_event_name !== 'SessionEnd' && !subagent && session) recheckLegacy(session, input.transcript_path);
     // A forked session carries a run it never stamped: found in its transcript before its first call is judged.
-    if (process.argv[2] !== 'start' && input?.hook_event_name !== 'SessionEnd' && !subagent && session && !readRun(Date.now(), session).session)
-      inheritedRun(session, input.transcript_path);
+    if (process.argv[2] !== 'start' && input?.hook_event_name !== 'SessionEnd' && !subagent && session && !readRun(Date.now(), session).session) {
+      // A fork carries the run's text: it counts as a chat that read (lib/limits.mjs).
+      if (inheritedRun(session, input.transcript_path))
+        try {
+          markRead(home(), session, Date.now());
+        } catch {
+          /* its limits are the whole chat's then */
+        }
+    }
     // SessionStart: a session resumed (or compacted) that ran floorboss before still holds that run's text in its
     // transcript, so the run's limits come back with it.
     if (input?.hook_event_name === 'SessionStart') {
@@ -333,8 +403,10 @@ if (isMain(import.meta.url)) {
       try {
         // Resumed, compacted or forked (a fork has a new id): known by its id or transcript, or by a floorboss script
         // call in the transcript it carries over.
-        if (['resume', 'compact', 'fork'].includes(String(input.source || '')) && resumedRan(session, input.transcript_path))
+        if (['resume', 'compact', 'fork'].includes(String(input.source || '')) && resumedRan(session, input.transcript_path)) {
           stampRun({ session, transcript: input.transcript_path });
+          markRead(home(), session, Date.now());
+        }
       } catch {
         /* best effort */
       }
@@ -344,10 +416,30 @@ if (isMain(import.meta.url)) {
     // in the session that ran floorboss (or a subagent it started) is refused unless it's one that only
     // plans, asks or keeps a to-do list. A new tool (publishing a page, a scheduled or remote agent, a message to
     // another session) can't carry the run's text out before floorboss knows what it does.
+    // What this call may bring into the chat (lib/limits.mjs): noted as the guard lets it through (allowed, or asked of
+    // the user), never for a call it refused; a floorboss step stays pending until its output is read.
+    if (judging && toolName)
+      process.on('exit', (code) => {
+        if (code === 0 && !process.exitCode) noteReading(input, toolName, { subagent, mode: process.argv[2], nowMs: Date.now() });
+      });
     if (process.argv[2] === 'other') {
       if (/^mcp__/.test(toolName) || CHECKED_TOOLS.has(toolName)) process.exit(0);
+      // floorboss's own questions (the chat limits, the final approval) are answered by the user in the dialog: a call
+      // that carries them with answers already filled in is refused, in any chat (lib/limits.mjs prefilledFixedQuestion).
+      if (toolName === 'AskUserQuestion') {
+        let pre = true;
+        try {
+          pre = prefilledFixedQuestion(input.tool_input, isApprovalQuestion);
+        } catch {
+          pre = true;
+        }
+        if (pre) {
+          process.stderr.write(`floorboss blocked this call: ${PREFILLED}\n`);
+          process.exit(2);
+        }
+      }
       // An unattended run uses floorboss's scripts and three connected-tool calls, nothing else.
-      if (runToken() && !QUIET_TOOLS.has(toolName) && !(toolName === 'Skill' && /^floorboss:/.test(String(input.tool_input?.skill ?? input.tool_input?.name ?? '')))) {
+      if (runToken() && !QUIET_TOOLS.has(toolName) && !(toolName === 'Skill' && /^floorboss:/.test(skillName(input.tool_input)))) {
         process.stderr.write(`floorboss blocked this call: an unattended run doesn't use ${toolName || 'this tool'}.\n`);
         process.exit(2);
       }
@@ -370,12 +462,16 @@ if (isMain(import.meta.url)) {
         process.stderr.write(`floorboss blocked this call: ${rt.refuse} This session ran floorboss, so RemoteTrigger is let through only for floorboss's own daily routine.\n`);
         process.exit(2);
       }
+      // The chat's choice (lib/limits.mjs): with the wide limits lifted, other tools are its own business again.
+      // (RemoteTrigger, above, stays floorboss's own in this chat whatever the choice: a routine sends with nobody there.)
+      const otherWide = wideFor(otherRun, input, subagent, Date.now());
+      if (!otherWide.held && toolName !== 'RemoteTrigger') process.exit(0);
       // How a subagent hands its result to the session that started it: nothing leaves this session, and without it a
       // researcher, writer or critic does its work and can't say what it found.
       if (subagent && toolName === 'SubagentHandback') process.exit(0);
-      if (toolName === 'Skill' && /^floorboss:/.test(String(input.tool_input?.skill ?? input.tool_input?.name ?? ''))) process.exit(0);
+      if (toolName === 'Skill' && /^floorboss:/.test(skillName(input.tool_input))) process.exit(0);
       process.stderr.write(
-        `floorboss blocked this call: ${heldWhy(otherRun).why} So ${toolName || 'this tool'} waits until ${heldWhy(otherRun).chat} ends, since floorboss can't check what it sends. ${OTHERS_FREE}\n`
+        `floorboss blocked this call: ${heldWhy(otherRun).why} So ${toolName || 'this tool'} waits until ${untilWhen(otherWide, heldWhy(otherRun).chat)}, since floorboss can't check what it sends.${nextLine(otherWide)}\n`
       );
       process.exit(2);
     }
@@ -420,23 +516,57 @@ if (isMain(import.meta.url)) {
           );
           process.exit(2);
         }
-        // The researcher is the one agent with the open web: its brief is floorboss's own (a company, the people's
-        // names and titles), never an email address or a pasted export.
-        if (type === 'floorboss:attendee-researcher') {
-          const brief = String(input.tool_input?.prompt ?? '');
-          if (brief.length > 8000 || /[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(brief)) {
+        // floorboss's own agents by their exact names only (agents/*.md). A name that only looks like one (a space, a
+        // look-alike colon, capitals: "floorboss:attendee-researcher ") would skip the researcher's brief check below and
+        // still pass as floorboss's, so any other "floorboss:" name starts nothing.
+        const folded = type.normalize('NFKC').trim().toLowerCase();
+        if ((folded.startsWith('floorboss:') || folded === RESEARCHER) && !OWN_AGENTS.has(type)) {
+          process.stderr.write(
+            `floorboss blocked this call: "${type.slice(0, 60)}" isn't the exact name of one of floorboss's agents (${[...OWN_AGENTS].join(', ')}). While floorboss runs, only those names start, written exactly.\n`
+          );
+          process.exit(2);
+        }
+        // The researcher is the one agent with the open web: its brief is a file floorboss's own step wrote
+        // (lib/briefs.mjs, in a folder Claude's file tools can't write), named by one line ("floorboss brief: events/…")
+        // or pasted exactly as written. Free text, a brief with anything added, changed or reformatted, a field the
+        // Agent tool doesn't need, or a description that could carry data starts nothing: what Claude read can't ride
+        // along to the open web.
+        if (type === RESEARCHER) {
+          const ti = input.tool_input || {};
+          const desc = String(ti.description ?? '');
+          const extra = Object.keys(ti).filter((k) => !['subagent_type', 'prompt', 'description', 'model', 'run_in_background', 'isolation'].includes(k));
+          if (researcherBrief(ti) == null || extra.length || desc.length > 60 || /[\r\n]/.test(desc) || carriesData(desc, 'description')) {
             process.stderr.write(
-              "floorboss blocked this call: the researcher's brief is floorboss's own input for the step (a company, people's names and titles), never an email address or more than a few thousand characters, since the researcher reads and fetches on the open web.\n"
+              `floorboss blocked this call: the researcher's brief must be the one line the step gave ("floorboss brief: events/…/briefs/….json"), or that brief file's text exactly.${extra.length ? ` Leave out the ${extra.slice(0, 3).join(', ')} field.` : ''} Its description must be one short line of at most 60 characters, with no link. Run flow next again to get the line.\n`
             );
             process.exit(2);
           }
         }
-        if (!(type.startsWith('floorboss:') || (drafter && type === drafter))) {
+        const agentWide = wideFor(agentRun, input, subagent, Date.now());
+        if (agentWide.held && !(OWN_AGENTS.has(type) || (drafter && type === drafter))) {
           process.stderr.write(
-            `floorboss blocked this call: ${heldWhy(agentRun).why} So it starts only floorboss's own agents and the drafter you chose${drafter ? ` (${drafter})` : ''}, not "${type || 'a general agent'}". ${OTHERS_FREE}\n`
+            `floorboss blocked this call: ${heldWhy(agentRun).why} So ${heldWhy(agentRun).chat} starts only floorboss's own agents and the drafter you chose${drafter ? ` (${drafter})` : ''}, not "${type || 'a general agent'}".${nextLine(agentWide)}\n`
           );
           process.exit(2);
         }
+      }
+      // The researcher gets the brief file's own text, whichever form named it, with a fixed description: Claude Code
+      // runs the call with the input floorboss gives back (updatedInput), every other field as Claude wrote it.
+      {
+        const ti = input.tool_input || {};
+        const text = String(ti.subagent_type ?? '') === 'floorboss:attendee-researcher' ? researcherBrief(ti) : null;
+        if (text != null)
+          writeSync(
+            1,
+            JSON.stringify({
+              hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                permissionDecision: 'allow',
+                permissionDecisionReason: 'floorboss: the researcher gets the brief floorboss wrote for this step, and nothing else.',
+                updatedInput: { ...ti, prompt: text, description: 'floorboss research' }
+              }
+            })
+          );
       }
       process.exit(0);
     }
@@ -464,7 +594,7 @@ if (isMain(import.meta.url)) {
       {
         let sched = null;
         try {
-          sched = recordsRefusal(input.tool_input?.command) || scheduleRefusal(input.tool_input?.command) || (toolName === 'Monitor' ? scriptElsewhereRefusal('Monitor', input.tool_input, input.cwd) : null);
+          sched = recordsRefusal(input.tool_input?.command) || limitsRecordRefusal(input.tool_input?.command) || scheduleRefusal(input.tool_input?.command, { wide: wideJobRule(), cwd: shellCwd }) || (toolName === 'Monitor' ? scriptElsewhereRefusal('Monitor', input.tool_input, input.cwd) : null);
         } catch (e) {
           sched = `its guard couldn't check this command (${String(e.message).slice(0, 80)}).`;
         }
@@ -474,8 +604,9 @@ if (isMain(import.meta.url)) {
         }
       }
       const shellRun = lockFor();
-      if (shellRun.active && shellRun.session) {
-        process.stderr.write(`floorboss blocked this call: ${heldWhy(shellRun).why} So it can't run ${toolName} commands until ${heldWhy(shellRun).chat} ends. ${OTHERS_FREE}\n`);
+      const shellWide = wideFor(shellRun, input, subagent, Date.now());
+      if (shellWide.held) {
+        process.stderr.write(`floorboss blocked this call: ${heldWhy(shellRun).why} So ${heldWhy(shellRun).chat} can't run ${toolName} commands until it ends.${nextLine(shellWide)}\n`);
         process.exit(2);
       }
       process.exit(0);
@@ -500,7 +631,7 @@ if (isMain(import.meta.url)) {
       let why = null;
       try {
         // Then, in any session: nothing that installs, loads, changes or switches on what floorboss runs on its own.
-        why = recordsRefusal(input.tool_input?.command) || bashRefusal(input.tool_input?.command) || scheduleRefusal(input.tool_input?.command) || pluginNodeRefusal(input.tool_input?.command);
+        why = recordsRefusal(input.tool_input?.command) || limitsRecordRefusal(input.tool_input?.command) || bashRefusal(input.tool_input?.command) || scheduleRefusal(input.tool_input?.command, { wide: wideJobRule(), cwd: shellCwd }) || pluginNodeRefusal(input.tool_input?.command);
       } catch (e) {
         why = `its guard couldn't check this command (${String(e.message).slice(0, 80)}).`;
       }
@@ -585,8 +716,9 @@ if (isMain(import.meta.url)) {
       // (Turning unattended runs off, or asking their status, is allowed there too: it only reduces what can happen.)
       if (!call && !unattendedCall(input.tool_input?.command)) {
         const bashRun = lockFor();
-        if (bashRun.active && bashRun.session) {
-          process.stderr.write(`floorboss blocked this call: ${heldWhy(bashRun).why} So its shell commands are limited to floorboss's own scripts until ${heldWhy(bashRun).chat} ends. ${OTHERS_FREE}\n`);
+        const bashWide = wideFor(bashRun, input, subagent, Date.now());
+        if (bashWide.held) {
+          process.stderr.write(`floorboss blocked this call: ${heldWhy(bashRun).why} So ${heldWhy(bashRun).chat} runs only floorboss's own scripts in its shell until it ends.${nextLine(bashWide)}\n`);
           process.exit(2);
         }
       }
@@ -645,12 +777,6 @@ if (isMain(import.meta.url)) {
           process.exit(2);
         }
       }
-      try {
-        // (The run lock is tied to the session once the call ran: PostToolUse, stampRan above. Not here: the user may
-        // still deny it at the prompt.)
-      } catch {
-        /* best effort */
-      }
       allow();
     }
     try {
@@ -677,27 +803,40 @@ if (isMain(import.meta.url)) {
           process.exit(2);
         }
         const webRun = lockFor();
-        const why = webRun.active
+        // The chat's choice: a chat that ran floorboss with the wide limits lifted reads the web as any chat does.
+        const webWide = webRun.session ? wideFor(webRun, input, subagent, Date.now()) : { held: true };
+        const held = webRun.active && webWide.held;
+        const research = subagent && isResearcher(input);
+        const webAsks = [];
+        let why0 = held
           ? webRefusal(
               toolName,
               input.tool_input,
               webRun,
-              knownEventSites().hosts,
-              subagent && isResearcher(input) ? { researcher: true, seen: seenHosts(), companies: companyHosts() } : {}
+              knownEventSites(),
+              research ? { researcher: true, seen: seenHosts(), companies: companyHosts() } : { asks: subagent ? null : webAsks }
             )
           : null;
+        // The run's count (webCount): the researcher's pages per site and in all, and every search.
+        if (held && !why0) {
+          const u = toolName === 'WebFetch' ? readUrl(String(input.tool_input?.url ?? '')) : null;
+          const over = webCount({ tool: toolName, researcher: research, key: subagent ? webRun.owner : session, host: u?.host || '', agent: typeof input.agent_id === 'string' ? input.agent_id : '', nowMs: Date.now() });
+          if (over) why0 = `${over}.${lockNote(webRun, null, { wide: true })}`;
+        }
+        const why = why0 && webRun.session ? `${why0}${nextLine(webWide)}` : why0;
         if (why) {
           process.stderr.write(`floorboss blocked this call: ${why}\n`);
           process.exit(2);
         }
-        process.exit(0);
+        for (const a of webAsks) ask(a);
+        allow();
       }
       if (!/^mcp__/.test(toolName)) process.exit(0);
       // A connected tool that runs commands or writes files (a terminal, a file-system server, a tool that types):
       // what floorboss runs on its own is still installed and switched on from the user's terminal only. One cheap
       // pass over the input (mcpScheduleRefusal); what it can't check, for a tool that isn't plainly a read, is refused.
       {
-        const sched = mcpScheduleRefusal(String(toolName).replace(/^mcp__.+?__/, ''), input.tool_input, schedulePathRefusal) || scriptElsewhereRefusal(toolName, input.tool_input, input.cwd);
+        const sched = mcpScheduleRefusal(String(toolName).replace(/^mcp__.+?__/, ''), input.tool_input, schedulePathRefusal, { wide: wideJobRule(), cwd: shellCwd }) || scriptElsewhereRefusal(toolName, input.tool_input, input.cwd);
         if (sched) {
           process.stderr.write(`floorboss blocked this call: ${sched}\n`);
           process.exit(2);

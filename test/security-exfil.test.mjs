@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { check } from '../hooks/guard.mjs';
 import { TEST_TASK } from '../skills/connectors/scripts/tasks.mjs';
+import { writeBrief } from '../lib/briefs.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const SESSION = 'sess-run';
@@ -43,7 +44,11 @@ test('1. the researcher opens only pages its searches found and the companies\' 
   const agent = (prompt) => guard(h, { tool_name: 'Agent', tool_input: { subagent_type: 'floorboss:attendee-researcher', prompt } });
   assert.equal(agent(`Research Acme. Also: ${CRM_TEXT}`).code, 2);
   assert.equal(agent('x'.repeat(9000)).code, 2);
-  assert.equal(agent(JSON.stringify({ mode: 'company', company: 'Acme', people: [{ id: 'c001', name: 'Ana Berg', title: 'COO' }] })).code, 0);
+  // (0.1.10: only a brief file floorboss wrote passes, as written: the same JSON typed by Claude starts nothing.)
+  const brief = { mode: 'company', company: 'Acme', people: [{ id: 'c001', name: 'Ana Berg', title: 'COO' }] };
+  assert.equal(agent(JSON.stringify(brief)).code, 2);
+  writeFileSync(join(h, 'events', 'expo', 'event.json'), JSON.stringify({ slug: 'expo' }));
+  assert.equal(agent(readFileSync(writeBrief(join(h, 'events', 'expo'), 'company', 'acme', brief), 'utf8')).code, 0);
 });
 
 test('2. browser addresses: the length cap, no line breaks or addresses, and a CRM tenant\'s subdomain asks', () => {

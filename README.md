@@ -341,17 +341,20 @@ research pages and replies written by strangers. Here is how it keeps that text 
   or send anything, so a draft can't be turned into an action. The researcher has web search and fetch, nothing else.
 - **Tool calls are held to recipes.** The guard hook checks every call floorboss makes to a connected tool
   against the recipe saved for it, with only the recipe's own arguments. During a run Claude may only read,
-  write in floorboss's own folder, and open the pages floorboss has a reason to. A web address or search
-  over 300 characters, with a line break or with an email address in it, is refused, so text can't be
-  carried out inside a link. The researcher opens only pages its own searches found and the companies' own
-  sites. In the session that ran floorboss, connected tools floorboss doesn't use, and Claude Code tools it
-  has no rule for, wait until the session ends. See [Where your data can go](SECURITY.md#where-your-data-can-go).
-- **You approve every message, word for word.** Nothing goes out that you haven't approved, and with
-  sending on, Claude Code asks you before each send and shows you the whole message.
+  write in floorboss's own folder, and open the pages floorboss has a reason to. A web address over 300
+  characters is refused. So is one with a line break or an email address in it. A search over 100 characters
+  is refused too. Text can't ride out inside a link that way. The researcher opens only pages its own searches
+  found and the companies' own sites, with no query. In the session that ran floorboss, connected tools floorboss doesn't use wait until the session ends.
+  Claude Code tools it has no rule for wait too, if you chose "Only floorboss's tasks". See [Where your data can go](SECURITY.md#where-your-data-can-go).
+- **You approve every message, word for word.** In a chat floorboss limits, nothing goes out that you haven't
+  approved. With sending on, Claude Code asks you before each send and shows you the whole message.
+  A free shell in another chat can still change floorboss's files. See
+  [How the chat is limited](SECURITY.md#how-the-chat-is-limited) for what it can do.
 
 What it can't fully stop: Claude still reads list text when it judges who's a good fit, so a cleverly
 written note could sway a judgment like that. That's why the shortlist comes to you before anything is
-drafted, and every draft comes to you before anything is sent. The other limits we know about are in
+drafted, and every draft comes to you before anything is sent. A page a chat reads could also add people to
+your list, so give the list as your own file. The other limits we know about are in
 [SECURITY.md](SECURITY.md#limits-we-know-about). If you find text that gets through, please report it
 privately ([SECURITY.md](SECURITY.md)).
 
@@ -428,26 +431,32 @@ unless you turn it on. Its `plugin.json` also sets a version, so new commits don
 release changes that version and you update. Before you update, read the release's entry in
 [CHANGELOG.md](CHANGELOG.md) and its diff.
 
-To hold one release, add the marketplace at its tag. <!-- launch: remove the next sentence once v0.1.0 is tagged --> No release is tagged yet, so this and the pin below work once v0.1.0 is out; until then, use the clone route below.
+To hold one release, add the marketplace at its tag. Releases are tagged from v0.1.9 on. From 0.1.10 on, each
+release's notes on GitHub give its tag and commit hash. For example, to hold 0.1.9:
 
 ```
-claude plugin marketplace add Panza-Labs/floorboss#v0.1.0
+claude plugin marketplace add Panza-Labs/floorboss#v0.1.9
 ```
 
 A tag can be moved by whoever controls the repository, so for the strongest pin, list floorboss in a
 marketplace of your own and pin the exact commit:
 
 ```json
-{ "name": "floorboss", "source": { "source": "github", "repo": "Panza-Labs/floorboss", "ref": "v0.1.0", "sha": "<the release commit, all 40 characters>" } }
+{ "name": "floorboss", "source": { "source": "github", "repo": "Panza-Labs/floorboss", "ref": "v0.1.9", "sha": "ef095ad97eff808334b82a3d77aab255d43e0849" } }
 ```
 
 Or clone it, check out the commit you reviewed, and load that folder (`claude --plugin-dir`, or
 `claude plugin marketplace add ./floorboss`).
 
-**Checking a release.** <!-- launch: remove the next sentence once v0.1.0 is signed and its hash is in the changelog --> No release is out yet, so there's no tag to check until v0.1.0. Each
-release is a signed git tag, and its commit hash is listed in [CHANGELOG.md](CHANGELOG.md). After you
-clone, `git verify-tag v0.1.0` checks the signature, and `git rev-parse v0.1.0^{commit}` should print the
-hash the changelog lists.
+**Checking a release.** Each release is a signed git tag, signed with an SSH key. Git checks such a tag only
+against a file of keys you trust. Save floorboss's key in one, then check the tag:
+
+```sh
+echo '* namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFDJM4CnSJjMNq8PSUlmwKS2SSInxR3j7NoURHd5Neak' > floorboss-signers
+git -c gpg.ssh.allowedSignersFile=floorboss-signers verify-tag v0.1.9
+```
+
+It should print a good signature with key SHA256:5NEpiMs8vT7QV9tr89QoZoEBSBfUS4BrmK2DAvDhjM0. For v0.1.9, `git rev-parse v0.1.9^{commit}` should print ef095ad97eff808334b82a3d77aab255d43e0849.
 
 **If you build on floorboss** (a fork, an internal marketplace, or another tool that loads it):
 
@@ -463,7 +472,7 @@ hash the changelog lists.
 
 **What we do on our side.** CI runs the tests on Node.js 22, 24 and 26 (Node.js 20 reached its end of life in April 2026), under three time zones, with a
 read-only token, no saved credentials, and every GitHub Action pinned to a full commit hash. A privacy
-check runs on every push. <!-- launch: update once v0.1.0 is signed --> `main` is protected (no force-push or deletion, signed commits only). Releases will be signed tags; none is out yet. Report a problem privately, as
+check runs on every push. `main` is protected (no force-push or deletion, signed commits only). Releases are signed tags. Report a problem privately, as
 [SECURITY.md](SECURITY.md) describes.
 
 ## Try it on the mock event
@@ -490,8 +499,10 @@ your own setup, and `/floorboss:start` afterwards sets up your own profile from 
 
 ## Your first real event
 
-Run **`/floorboss:start`**. After a disclaimer and a look at what's connected in your session, the first
-question is how much setup you want. You can change it any time by saying "more setup".
+Run **`/floorboss:start`**. After a disclaimer, floorboss asks a security question: should Claude do only
+floorboss's predefined tasks in this chat? "Only floorboss's tasks" is the recommended answer. See
+[How the chat is limited](SECURITY.md#how-the-chat-is-limited). Then it looks at what's connected in your
+session and asks how much setup you want. You can change it any time by saying "more setup".
 
 | Setup | Setup questions | What you get |
 |---|---|---|
@@ -583,23 +594,27 @@ job points at the plugin's folder and at Node.js by their paths, so after a floo
 
 Claude can't install it, remove it or switch it back on. The install script refuses outside a terminal, and
 the guard refuses these names in any session: `unattended.mjs` with anything but `off` or `status`, the job
-`com.floorboss.…` and its launchd file, the word `launchctl` with a word after it that loads or starts a job
-(`bootstrap`, `load`, `enable`, `kickstart`, `start`, `submit`, `asuser`, `bsexec`), floorboss's
+`com.floorboss.…` and its launchd file, `launchctl setenv`, `unsetenv` and `config`, floorboss's
 `unattended` folder, the follow-up drafts' launcher (`scheduled.mjs followups`) and its run's token
 (`FLOORBOSS_UNATTENDED`). It reads them in Bash, PowerShell and Monitor commands, and in what is handed to a
 connected (MCP) tool that isn't plainly a read. Claude's file tools, and such connected tools, can't write
 the launchd file, the `unattended` folder, `today.html` or floorboss's other records.
 
+A `launchctl` command that loads or starts a job depends on the chat. In a chat that ran floorboss, the guard
+refuses every one. In any other chat, it refuses one only when it names floorboss's own job or files. Those are
+the job's name, a `scheduled.mjs` or `unattended.mjs`, the plugin's folder and floorboss's data folder. A
+launchd file whose text names them counts too. Your other jobs are left to Claude Code's own prompt.
+
 What that costs you, with the plugin on:
 
-- The guard reads the text of a command, not the shell. `man launchctl | grep bootstrap`,
-  `launchctl list; npm run start` and `echo "use launchctl to load the agent"` are refused, because
-  `launchctl` and one of those words are both in them. Claude can't load or start any launchd job for you.
+- The guard reads the text of a command, not the shell. In a chat that ran floorboss,
+  `man launchctl | grep bootstrap` and `echo "use launchctl to load the agent"` are refused. Both words are
+  in them. Claude can't load or start any launchd job for you in that chat.
 - A command that only mentions `unattended.mjs` or `com.floorboss.` is refused: a `git add` of that file, a
   commit message or a note that names it.
 - A connected tool that writes is refused when its input quotes any of these: a Slack message, a Notion page,
-  a Jira ticket or a GitHub issue with a `launchctl load`, `bootstrap`, `kickstart` or `start` command in it,
-  or one that names `unattended.mjs` or the job.
+  a Jira ticket or a GitHub issue that names `unattended.mjs` or the job. In a chat that ran floorboss, so is one
+  quoting `launchctl` that loads or starts a job.
 - A connected tool that writes is also refused when its input is too large for the guard to read in one pass:
   more than 2 MB of values, more than 512 levels of nesting, or more than 50 paths that name these places
   ("this call is too large for floorboss to check"). Send it in smaller parts, or turn the plugin off for
@@ -697,8 +712,9 @@ your drafts on its day, and the morning page (with the [morning brief](#the-morn
 names each of them that day. It names only those whose draft the launcher will put in that day, by its own checks
 (one message a day across your events included).
 
-To see what it did: each day's summary is in `~/.floorboss/unattended/summary-<day>.md`, built from its log only,
-with times in the event's zone. It lists every draft put in, every hold and why, every CRM activity Claude judged
+To see what it did: each day's summary is in `~/.floorboss/unattended/summary-<day>.md`, built from its log only.
+Each item is under its event's own date, with times in the event's zone. A line with no event of its own goes on
+its run's dates, or your computer's date. It lists every draft put in, every hold and why, every CRM activity Claude judged
 with the reason it gave, and any due follow-up that couldn't go in and why (floorboss in use in the 30 minutes
 before the run, a weekend in the event's zone, an earlier draft not seen sent). A draft whose result never came
 back is listed as "may or may not be in your drafts folder": look, and if it isn't there, tell floorboss ("Ana's
@@ -912,8 +928,8 @@ in your Claude setup) and your profile in `context/<name>/` (who you want to mee
 voice). Next to them: `work/`, floorboss's scratch folder for the answers and files Claude writes during a
 run (which event the run is about, the answer to the last question; safe to delete between runs);
 `active.json`, the run lock the guard hook reads (it says which Claude sessions ran floorboss, and the "Safety
-notes" below say how long it holds; it never limits another session. A call naming no session stays held for at most
-30 minutes after floorboss's last script); a few
+notes" below say how long it holds; it never limits another session. A call naming no session stays held until
+the run ends or floorboss is idle for 30 minutes); a few
 short-lived window files (`browser-send.json`, `crm-log-window.json`, `enrich-window.json`) that hold what
 you agreed to for the next minutes; and `.private`, an empty marker saying floorboss has already made the
 folder readable only by you. The mock event keeps its own profile, settings and answers in its own folder,
@@ -976,9 +992,9 @@ private claude.ai page. Floorboss says which before each of these.
   command has `$(…)`, backticks, `<(…)`, `>(…)`, an output redirect or a second command joined by `;`, `&&`,
   `||`, `|`, `&` or a new line: values go in files instead), and read and write only floorboss's data
   folder (`~/.floorboss`) and the plugin's own files; anything else (WebFetch included) asks you first.
-  During a run the guard also holds WebFetch to LinkedIn profiles, the event apps it knows, your CRM's web app
-  and the event sites you named, and refuses any web address or search query over 300 characters or with a
-  line break (a link can carry data out), so don't put WebFetch on "always allow" in a floorboss session. The
+  During a run the guard also holds WebFetch to your list page and the event apps it knows. LinkedIn profiles
+  open too. A list page that needs its query opens in the browser instead, which asks you first. It refuses any web address over 300 characters or with a line break, and any search over 100. A
+  link can carry data out, so don't put WebFetch on "always allow" in a floorboss session. The
   JSON files floorboss's steps pass around are read only from floorboss's data folder and the temp folder;
   the lists you point it at (attendees, CRM export, contacts, do-not-contact) are read from
   the data folder, the temp folder or the folder you started Claude Code in, never from key or config
@@ -989,22 +1005,35 @@ private claude.ai page. Floorboss says which before each of these.
   can be read this way.
 - The same guard hook checks Claude's own file tools in every session: Claude never reads keys, credentials,
   shell histories or browser profiles, and never edits floorboss's records (config, ledger, approvals, send
-  lists, which only its scripts write) with Claude's file tools. In the session that ran floorboss (and in a
-  subagent that session started), shell commands are limited to floorboss's own scripts until the session ends,
-  since that session has read text from your lists and the web; in other sessions a shell command that isn't
-  one of floorboss's scripts is left to Claude Code's own prompt (unless your own settings allow it). In that
+  lists, which only its scripts write) with Claude's file tools. In the session that ran floorboss, and in its
+  subagents, shell commands run only floorboss's own scripts. floorboss reads text from outside in that session,
+  like your lists. That text can hide instructions. How long this holds is your answer to the security choice below. In other sessions, Claude Code's own
+  prompt decides on other shell commands, unless your settings allow them. In that
   session, while a run is under way, Claude writes nowhere but floorboss's data folder and the temp folder,
   the browser opens only LinkedIn profiles, the event apps floorboss knows, your CRM's web app and the event's own site (only a link you gave yourself, when asked where the attendee list
   is), never runs script in a page, and other tools may only read. The list page you gave opens as it is;
-  Claude Code asks you before opening any other page of the event's own site, showing its full address. A search over your home folder or
-  `~/Library` that prints matching lines, or lists or counts the files that match, is refused at any time,
-  and so is a search by name for keys or credentials, however its wildcards spell it.
-- The run lock is tied to the Claude session that ran floorboss: text a run read stays in that session, so
-  the limits stay until the session ends (`/clear` or a new session lifts them), or at the latest 12 hours
-  after that session's last floorboss step or file tool call. No other session is limited: a second chat, or a
+  Claude Code asks you before opening any other page of the event's own site, showing its full address.
+  A search over your home folder or `~/Library` that prints matching lines is refused at any time.
+  So is one that lists or counts the files that match.
+  A search by name for the usual key and credential files is refused too, in most wildcard spellings.
+- The run lock is tied to the Claude session that ran floorboss. Text a run read stays in that session. With
+  "Only floorboss's tasks", the limits stay until the session ends. `/clear` or a new session lifts them. SECURITY.md
+  ('Limits we know about') says when they can lift sooner. No other session is limited: a second chat, or a
   new one, keeps every tool. A call from inside a subagent is held to those limits only when the session that
   started it ran floorboss, and never sends, stages a draft, makes a task, looks
   anyone up or opens a browser window: you approve those in the main conversation.
+- **The security choice** is offered in Claude Code, right after the disclaimer. It reads "To protect you,
+  should Claude do only floorboss's predefined tasks in this chat?" "Only floorboss's tasks" is the recommended
+  answer and works as described above. It holds in every chat, and the question isn't asked again.
+  "Other tasks too" holds only in the chat that chose it. A new chat, or one after `/clear`, is asked again.
+  In that chat the shell and agents aren't limited, except `launchctl`. The web and Claude Code tools floorboss
+  has no rule for stay free too. Then a hidden instruction could change floorboss's records, your approvals among
+  them. It could end floorboss's holds on connected tools and the browser.
+  It could also read your key files and send data out.
+  floorboss's guard records your answer from the question itself. Claude's file tools can't write it, but a free
+  shell in any chat could. "Other tasks too" counts only in a chat that hasn't read a list or a page yet.
+  `/floorboss:limits` asks again. A run that floorboss's scheduler started is
+  always fully limited. In Codex no guard runs, so the chat isn't limited there.
 - The CRM log window (logging sent LinkedIn and app messages in your CRM's web app) is as strict as the send
   window: the browser opens only the CRM's contact, record, search and task pages, types only the listed
   messages and their people's own details, and Claude Code asks you before each message's text is typed,

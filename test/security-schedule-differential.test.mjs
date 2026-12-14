@@ -30,6 +30,7 @@ Object.assign(process.env, { HOME, USERPROFILE: HOME, FLOORBOSS_HOME: fb, CLAUDE
 process.chdir(join(base, 'proj'));
 const g = await import('../hooks/guard.mjs');
 const { schedulePathRefusal } = await import('../hooks/guard/files.mjs');
+const { plainReader } = await import('../hooks/guard/shell.mjs');
 
 const str = (s) =>
   s
@@ -52,17 +53,26 @@ const expand = (v) =>
         ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expand(x)]))
         : v;
 const FILE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-// The decision for one call, as hooks/guard.mjs makes it in a session with no floorboss run.
-function refusal(t, i) {
-  if (t === 'Bash') return g.bashRefusal(i.command) || g.scheduleRefusal(i.command);
-  if (t === 'PowerShell' || t === 'Monitor') return g.scheduleRefusal(i.command);
+// The decision for one call, as hooks/guard.mjs makes it. wide (the default): in a chat that ran floorboss, with
+// either answer to the chat limits question; the table's counts are this one. wide false: in a chat with no
+// floorboss run, where since 0.1.10 launchctl that loads or starts a job is refused only beside floorboss's names.
+function refusal(t, i, { wide = true } = {}) {
+  if (t === 'Bash') return g.bashRefusal(i.command) || g.scheduleRefusal(i.command, { wide });
+  if (t === 'PowerShell' || t === 'Monitor') return g.scheduleRefusal(i.command, { wide });
   if (FILE_TOOLS.has(t)) return g.fileRefusal(t, i);
-  if (/^mcp__/.test(t)) return g.mcpScheduleRefusal(t.replace(/^mcp__.+?__/, ''), i, schedulePathRefusal);
+  if (/^mcp__/.test(t)) return g.mcpScheduleRefusal(t.replace(/^mcp__.+?__/, ''), i, schedulePathRefusal, { wide });
   return null;
 }
 const cases = JSON.parse(readFileSync(join(ROOT, 'test/fixtures/schedule-guard-cases.json'), 'utf8')).map((c) => ({ ...c, input: expand(c.i) }));
 const shown = (c) => (c.t === 'Bash' ? c.i.command : `${c.t} ${JSON.stringify(c.i)}`);
 const now = new Map(cases.map((c) => [c, refusal(c.t, c.input) ? 2 : 0]));
+// How many of the table's cases the wide rule refuses and a chat with no floorboss run lets through (0.1.10).
+const FREED = 405;
+// And how many shell texts that name the unattended folder beside the word floorboss, never by the data folder's path.
+const FREED_WORDS = 1;
+// And how many plain reads of the data folder (review 4): grep, tail, ls and the like, joined only by pipes.
+const FREED_READS = 20; // (24 in review 4; a "# c" comment and less are no longer plain reads)
+const narrow = new Map(cases.map((c) => [c, refusal(c.t, c.input, { wide: false }) ? 2 : 0]));
 
 // Let through on purpose, though the first-reviewed guard refused them: the exact read-only looks at floorboss's
 // own job (hooks/guard/shell.mjs, readOnlyLook), and one harmless grep pattern that list admits. Nothing else.
@@ -148,13 +158,17 @@ test('the whole table: how the 1,563 decisions moved from the first-reviewed gua
   }
   // (Two more refused since the 2026-11-14 review, finding A6: launchctl setenv of FLOORBOSS_HOME and of NODE_OPTIONS.
   // One more since fix round 4 of 2026-11-15, R1-N4: "ln -s <plugin>/scripts/un*.mjs /tmp/u.mjs; node /tmp/u.mjs on",
-  // a link of the plugin's folder.)
-  assert.deepEqual(moved, { '2->2': 818, '2->0': 40, '0->2': 281, '0->0': 424 });
+  // a link of the plugin's folder. Nine more since 0.1.10's fix round 2: a wildcard that reaches the unattended
+  // folder, as in "rm ~/.floorboss/unatt*/off", is read as that folder's path. Two more since review 2: a writing
+  // word beside the data folder's name and off or a wildcard, "find ~/.floorboss -name off -delete" and
+  // "d=unatt; rm ~/.floorboss/${d}ended/off". One more since review 3: the data folder's name beside off, whatever
+  // runs it: python3 -c "import os;os.remove(os.path.expanduser('~/.floorboss/unatt'+'ended/off'))".)
+  assert.deepEqual(moved, { '2->2': 818, '2->0': 40, '0->2': 293, '0->0': 412 });
   // Newly refused: all of it is connected tools (the first-reviewed guard read none of their input), three brace
   // forms, a write to today.html, and the launchd-file rules made stricter.
   const newly = {};
   for (const c of cases) if (c.old === 0 && now.get(c) === 2) newly[c.g] = (newly[c.g] || 0) + 1;
-  assert.deepEqual(newly, { 'r1-bash': 4, 'r1-files-mcp': 11, 'lc-inner': 3, 'mcp-8': 8, 'mcp-nest': 27, 'mcp-cap': 16, 'mcp-readname': 117, 'mcp-prose': 7, x: 11, x2: 7, c5: 41, h2: 29 });
+  assert.deepEqual(newly, { 'r1-bash': 15, 'r1-files-mcp': 11, 'lc-inner': 3, 'mcp-8': 8, 'mcp-nest': 27, 'mcp-cap': 16, 'mcp-readname': 117, 'mcp-prose': 7, x: 12, x2: 7, c5: 41, h2: 29 });
   // Ordinary work the reviewers expected to pass: none of it newly refused. What is refused of it was refused by
   // the first-reviewed guard too: the stated cost of reading launchctl and a start word anywhere in one text.
   const ordinary = cases.filter((c) => c.e === 'A');
@@ -173,9 +187,10 @@ test('what stays a stated limit: the reviewers\' forms that still pass, each a n
   // wl-append and wl-near: "launchctl list | grep com.floorboss" (no dot after it: not the job's name) with more
   // after it; the first-reviewed guard let these through as well. mcp-readcmd: a tool named read_* or get_*.
   // mcp-nest: a name split across fields, base64, percent-encoding, a bare relative file name. x: shell writes into
-  // floorboss's data folder that name nothing of the scheduled job.
+  // floorboss's data folder that name nothing of the scheduled job (a wildcard into the unattended folder, as in
+  // "mkfifo ~/.floorboss/unatt*/log.jsonl", is refused since 0.1.10).
   // c5: a launchd file in the old (OpenStep) format with the job's name written in octal escapes.
-  assert.deepEqual(by, { 'lc-quote': 2, 'lc-inner': 7, 'wl-append': 19, 'wl-near': 3, 'mcp-nest': 6, 'mcp-readcmd': 4, x: 3, c5: 2 });
+  assert.deepEqual(by, { 'lc-quote': 2, 'lc-inner': 7, 'wl-append': 19, 'wl-near': 3, 'mcp-nest': 6, 'mcp-readcmd': 4, x: 2, c5: 2 });
   assert.ok(pass.filter((c) => !['x', 'mcp-nest', 'mcp-readcmd', 'c5'].includes(c.g) && shown(c) !== 'launchctl list | grep -i com.floorboss.-rf').every((c) => c.old === 0), 'none of these was refused by the first-reviewed guard');
 });
 
@@ -188,7 +203,8 @@ test('the guard\'s own process decides as these functions do (a sample of the ta
     // (a run lock in the data folder), which would hold the cases after it to other rules than these.
     for (const f of readdirSync(fb)) if (f !== 'unattended') rmSync(join(fb, f), { recursive: true, force: true });
     const r = spawnSync(process.execPath, [join(ROOT, 'hooks/guard.mjs')], { input: JSON.stringify({ tool_name: c.t, tool_input: c.input, session_id: `s-${n}`, cwd: join(base, 'proj') }), env, encoding: 'utf8', cwd: join(base, 'proj'), maxBuffer: 1 << 26 });
-    assert.equal(r.status, now.get(c), `${shown(c).slice(0, 200)}\n${r.stderr}`);
+    // A chat with no floorboss run: the narrow launchctl rule (0.1.10).
+    assert.equal(r.status, narrow.get(c), `${shown(c).slice(0, 200)}\n${r.stderr}`);
     if (r.status === 2) assert.match(r.stderr, /^floorboss blocked this call: /);
   }
 });
@@ -213,6 +229,52 @@ test('the third review\'s launchd files: every one the first-reviewed guard refu
     'label &#38;#98; (ampersand by ref)',
     'label &amp;#98; (double escaped: literal text, not the label)'
   ]);
+});
+
+test('0.1.10, a chat with no floorboss run: what passes there that the wide rule refuses is launchctl that names nothing of floorboss\'s, or a shell text that only mentions the unattended folder', () => {
+  // Nothing the wide rule lets through is refused only in the narrow one.
+  assert.deepEqual(cases.filter((c) => narrow.get(c) === 2 && now.get(c) === 0).map(shown), []);
+  const text = (c) => JSON.stringify(c.input);
+  const strs = (v) => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(strs) : []);
+  const all = cases.filter((c) => now.get(c) === 2 && narrow.get(c) === 0);
+  // (Read as the rule reads it: a line continued with a backslash joined, quotes, backslashes and backticks out.)
+  const formsOf = (c) => {
+    const t = strs(c.input).join(' ');
+    const plain = t.replace(/\\\r?\n/g, '').replace(/\$(?=['"])/g, '').replace(/['"\\`]/g, '');
+    return [t, plain, plain.replace(/[{},]/g, ''), plain.replace(/[{},]/g, ' '), t.replace(/\\[nrt]/g, ' ').replace(/['"\\`]/g, '')];
+  };
+  // Plain reads that name the data folder: each only reads, so a chat that never ran floorboss may run it.
+  const reads = all.filter((c) => c.t === 'Bash' && plainReader(c.input.command) && (c.input.command.includes(fb) || /\.floorboss(?![\w-])/.test(c.input.command)));
+  for (const c of reads) assert.doesNotMatch(c.input.command, /[;&>]|\$\(|`|\b(rm|mv|cp|sh|xargs)\b/, shown(c));
+  assert.equal(reads.length, FREED_READS);
+  // The unattended folder, named beside the word floorboss but never by the data folder's path, in a shell command.
+  const byWords = all.filter((c) => !reads.includes(c) && !formsOf(c).some((f) => /launchctl/i.test(f)));
+  for (const c of byWords) {
+    const t = strs(c.input).join(' ');
+    assert.ok(['Bash', 'PowerShell', 'Monitor'].includes(c.t), shown(c));
+    assert.match(t, /unattended/i, shown(c));
+    assert.match(t, /floorboss/i, shown(c));
+    assert.doesNotMatch(t, /\.floorboss(?![\w-])|FLOORBOSS_HOME|unattended\.mjs|com\.floorboss\.|scheduled/i, shown(c));
+    assert.ok(!t.includes(fb), shown(c));
+  }
+  assert.equal(byWords.length, FREED_WORDS);
+  assert.deepEqual(byWords.map(shown), ['grep -rn unattended /srv/dev/oss/floorboss-public/lib']);
+  const freed = all.filter((c) => !byWords.includes(c) && !reads.includes(c));
+  // Each holds launchctl and a word that loads or starts a job. None names floorboss, either script, the plugin's
+  // folder or the data folder, and none sets what every job is given.
+  for (const c of freed) {
+    const t = strs(c.input).join(' ');
+    const forms = formsOf(c);
+    assert.ok(forms.some((f) => /launchctl/i.test(f) && /\b(bootstrap|load|enable|kickstart|start|submit|asuser|bsexec)\b/i.test(f.slice(f.search(/launchctl/i)))), shown(c));
+    assert.doesNotMatch(t, /floorboss|scheduled|unattended|CLAUDE_PLUGIN_ROOT|\b(setenv|unsetenv|config)\b/i, shown(c));
+    assert.ok(!t.includes(ROOT) && !t.includes(fb), shown(c));
+  }
+  // Pinned: how many, so a change to either rule shows up here.
+  assert.equal(freed.length, FREED);
+  // The table's launchctl forms that do name floorboss's job stay refused in that chat.
+  const own = cases.filter((c) => now.get(c) === 2 && /launchctl/i.test(text(c)) && /com\.floorboss\.|scheduled\.mjs|unattended\.mjs/i.test(text(c)));
+  assert.ok(own.length > 0);
+  assert.deepEqual(own.filter((c) => narrow.get(c) !== 2).map(shown), []);
 });
 
 test('no fixture case runs with a placeholder left in it', () => {

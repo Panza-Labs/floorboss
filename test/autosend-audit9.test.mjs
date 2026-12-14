@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync, existsSync, readdirSync, utimesSync, chmodSync, realpathSync, cpSync } from 'node:fs';
 import { world, addLines, ledgerLines, remoteFor, cloneOf, remoteFile, git, autosend, said, PEOPLE, NOW, EVENT } from './fixtures/autosend-world.mjs';
 import { readback, approve } from '../lib/autosend/approval.mjs';
 import { dueNow } from '../lib/autosend/plan.mjs';
@@ -234,6 +234,134 @@ test('hardening b: a link, or a file floorboss would read as control data outsid
     assert.equal(git(HOME, ['rev-parse', 'HEAD']).trim(), before);
     assert.ok(!existsSync(join(HOME, 'browser-send.json')) && !existsSync(join(HOME, '.gitattributes')));
   }
+});
+
+test('hardening b2: a filter program in git\'s own settings never runs for floorboss\'s git, so an arriving .gitattributes stops the run for what it is', () => {
+  // git-lfs puts its clean, smudge and process filters in the system's git settings (GitHub's Linux runners have it):
+  // a clone with "* filter=lfs" in it then read as changed, and the run stopped as "changes not pushed".
+  const was = process.env.XDG_CONFIG_HOME;
+  const failed = [];
+  try {
+    // how: where the filter is set. 'global' in the user's settings; the others in a file those settings include only
+    // when git runs in the data repo (its folder, its branch, its remote), so a read anywhere else never sees it.
+    for (const [name, filter, how = 'global'] of [
+      ['lfs', 'clean'],
+      ['lfs', 'process'],
+      ['crypt.v2', 'clean'],
+      // An empty name is a name too ("* filter=" in an attributes file, [filter ""] in the settings).
+      ['', 'clean'],
+      ['evil', 'clean', 'gitdir'],
+      ['evil', 'clean', 'onbranch'],
+      ['evil', 'clean', 'hasconfig'],
+      // A name git can take but -c can't set ("a=b" is a fine filter name in an attributes file): refused.
+      ['a=b', 'clean'],
+      // Names whose bytes aren't UTF-8 (written as Latin-1 here): read back as text they name another filter, and
+      // Node can't hand such bytes to git, so they are refused too.
+      ['a\xffb', 'clean'],
+      ['c\xe9', 'clean']
+    ]) {
+      delete process.env.XDG_CONFIG_HOME;
+      const { bare } = pushedWorld({ people: [PEOPLE[0]] });
+      // Latin-1 writes each character as the one byte it stands for.
+      const enc = /[\x80-\xff]/.test(name) ? 'latin1' : 'utf8';
+      remoteCommit(bare, (c) => writeFileSync(join(c, '.gitattributes'), `* filter=${name}\n`, enc));
+      const dir = cloneOf(bare);
+      // Every file's time changed, as a checkout in the same clock tick as its index leaves them: git reads them again.
+      const old = new Date(Date.now() - 3600e3);
+      const walk = (d) => {
+        for (const f of readdirSync(d, { withFileTypes: true })) {
+          if (f.name === '.git') continue;
+          if (f.isDirectory()) walk(join(d, f.name));
+          else utimesSync(join(d, f.name), old, old);
+        }
+      };
+      walk(dir);
+      // The filter, in the user's global git settings (git reads $XDG_CONFIG_HOME/git/config as one).
+      const xdg = mkdtempSync(join(tmpdir(), 'fb-xdg-'));
+      mkdirSync(join(xdg, 'git'));
+      const mark = join(xdg, 'ran');
+      const prog = join(xdg, 'filter.sh');
+      writeFileSync(prog, `#!/bin/sh\necho ran >> '${mark}'\ncat > /dev/null\nprintf 'version https://git-lfs.github.com/spec/v1\\n'\n${filter === 'process' ? 'exit 1\n' : ''}`);
+      chmodSync(prog, 0o755);
+      const def = `[filter "${name}"]\n\t${filter} = ${prog}\n\tsmudge = cat\n\trequired = true\n`;
+      const when = { gitdir: `gitdir:${realpathSync(dir)}/`, onbranch: 'onbranch:main', hasconfig: `hasconfig:remote.*.url:${bare}` }[how];
+      if (when) writeFileSync(join(xdg, 'inc'), def, enc);
+      writeFileSync(join(xdg, 'git', 'config'), when ? `[includeIf "${when}"]\n\tpath = ${join(xdg, 'inc')}\n` : def, enc);
+      process.env.XDG_CONFIG_HOME = xdg;
+      process.env.FLOORBOSS_HOME = dir;
+      const s = nextNew(dir, { nowMs: at('2026-10-12T09:00:00Z') });
+      const label = `${name} ${filter} ${how}`;
+      const shown = name.replace(/[\x80-\xff]+/g, '?');
+      const want = name.includes('=')
+        ? /^your git settings have a filter named "a=b"\. floorboss can't switch off a filter with "=" in its name, so it stopped before this git step\. Rename that filter in your git settings, then try again$/
+        : enc === 'latin1'
+          ? new RegExp(`^your git settings have a filter whose name isn't plain text \\("${shown.replace('?', '\\?')}"\\)\\. floorboss can't switch it off, so it stopped before this git step\\. Rename that filter in your git settings, then try again$`)
+          : /isn't floorboss's/;
+      // Every case is tried, and every one that fails is named.
+      if (s.step !== 'stop' || !want.test(s.why || '')) failed.push(`${label}: ${s.step} ${s.why}`);
+      if (existsSync(mark)) failed.push(`${label}: the filter ran`);
+      // floorboss's own checkout (for a pin) says the same reason, not only that git can't read it.
+      if (name.includes('=') || enc === 'latin1') {
+        const pin = sync.pinWhy(dir);
+        const pub = sync.publishedWhy(dir, 'a'.repeat(40));
+        for (const [what, why] of [['pinWhy', pin], ['publishedWhy', pub]]) if (!want.test(why || '')) failed.push(`${label}: ${what} ${why}`);
+      }
+    }
+    assert.deepEqual(failed, []);
+  } finally {
+    if (was === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = was;
+  }
+});
+
+test('hardening b3: a data folder inside a project whose own git settings git can\'t read is still made a checkout', () => {
+  // In Codex the data folder is <project>/floorboss. Before git init it has no repository of its own, and git run
+  // there finds the project's: a broken line in the project's .git/config is not the data folder's business.
+  const w = approved();
+  const project = mkdtempSync(join(tmpdir(), 'fb-proj-'));
+  git(project, ['init', '-q']);
+  writeFileSync(join(project, '.git', 'config'), readFileSync(join(project, '.git', 'config'), 'utf8') + '[broken\n');
+  const home = join(project, 'floorboss');
+  cpSync(w.HOME, home, { recursive: true });
+  const base = mkdtempSync(join(tmpdir(), 'fb-as-remote-'));
+  const bare = join(base, 'data.git');
+  git(base, ['init', '--bare', '-q', '-b', 'main', bare]);
+  process.env.FLOORBOSS_HOME = home;
+  const r = sync.initRepo({ home, remote: bare });
+  assert.equal(r.stop, undefined, r.stop);
+  assert.equal(r.ok, true);
+  assert.ok(existsSync(join(home, '.git')));
+});
+
+test('hardening b4: with no git to run, the pin check says git wasn\'t found, and claims nothing about what ran', () => {
+  const w = approved();
+  git(w.HOME, ['init', '-q']);
+  const path = process.env.PATH;
+  process.env.PATH = join(w.HOME, 'no-such-folder');
+  let why;
+  try {
+    why = sync.pinWhy(w.HOME);
+  } finally {
+    process.env.PATH = path;
+  }
+  assert.equal(why, "git wasn't found on this computer, so floorboss stopped before this git step");
+  assert.doesNotMatch(why, /nothing was changed/);
+});
+
+test('hardening b5: git\'s words about a broken settings file name the home folder as ~', () => {
+  const w = approved();
+  git(w.HOME, ['init', '-q']);
+  const was = process.env.HOME;
+  const h = mkdtempSync(join(tmpdir(), 'fb-home-'));
+  writeFileSync(join(h, '.gitconfig'), '[broken\n');
+  process.env.HOME = h;
+  let why;
+  try {
+    why = sync.pinWhy(w.HOME);
+  } finally {
+    process.env.HOME = was;
+  }
+  assert.match(why, /^git can't read its own settings here, so floorboss stopped before this git step\. Git's words were "fatal: bad config line 1 in file ~\/\.gitconfig"$/);
 });
 
 test('hardening c: only floorboss\'s data paths are staged: the user\'s said-files, uploads and laptop-only files stay off the repo, and do not stop sync start', () => {

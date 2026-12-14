@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { readJson } from '../../../../lib/jsonio.mjs';
 import { todayKeyIn, addDays } from '../../../../lib/tz.mjs';
 import { companySlug } from '../../../../lib/normalize.mjs';
+import { writeBrief, briefAgent } from '../../../../lib/briefs.mjs';
 import { step, node, onToolError, toolDown, cli, handSend } from './shared.mjs';
 import { inboxStep } from './channels.mjs';
 import { noteRepliesAsked } from '../replies-asked.mjs';
@@ -204,7 +205,9 @@ export function replySteps(x) {
                   .sort()[0] || null;
               return {
                 name: 'floorboss:attendee-researcher',
-                input: { mode: 'briefing', company: co, people: ms.map((m) => ({ name: m.person.name, title: m.person.title })), since },
+                // A brief file floorboss writes (lib/briefs.mjs): the guard starts the researcher only with one of these, named by
+                // the step's one-line prompt.
+                ...briefAgent(writeBrief(e.paths.dir, 'briefing', companySlug(co), { mode: 'briefing', company: co, people: ms.map((m) => ({ name: m.person.name, title: m.person.title })), since })),
                 write: fileOf(co),
                 then: node('event-outreach', 'agenda-news', '--event', e.event.slug, '--company-slug', companySlug(co), '--json-file', fileOf(co))
               };

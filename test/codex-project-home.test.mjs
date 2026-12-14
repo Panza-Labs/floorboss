@@ -3,7 +3,7 @@
 // wins everywhere; Claude Code and unknown programs keep ~/.floorboss. Every folder here is a temp folder.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -106,8 +106,15 @@ test('first run in Codex: the data folder is made in the project, kept out of th
   assert.deepEqual(st.split('\n').filter(Boolean), ['?? floorboss/.gitignore'], st);
 });
 
-test('lists: one dropped in the project folder or its floorboss/work folder is read, from the project or a subfolder', () => {
-  const { userHome, project } = place();
+test('lists: one dropped in the project folder or its floorboss/work folder is read, from the project or a subfolder', (t) => {
+  // The project is outside every temp folder: floorboss reads lists from the temp folder and /tmp anyway, and on
+  // Linux os.tmpdir() is /tmp, so a project there would be readable for that alone. Next to the checkout instead.
+  const base = realpathSync(mkdtempSync(join(ROOT, '.fb-ph-test-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  for (const r of ['/tmp', '/private/tmp', realpathSync(tmpdir())]) assert.ok(!base.startsWith(r + '/'), `${base} is under ${r}: run the tests from a checkout outside it`);
+  const userHome = join(base, 'user');
+  const project = join(userHome, 'work', 'acme');
+  mkdirSync(project, { recursive: true });
   mkdirSync(join(project, 'floorboss', 'work'), { recursive: true });
   mkdirSync(join(project, 'src'), { recursive: true });
   writeFileSync(join(project, 'attendees.csv'), 'Name,Company,Email\nAna Ito,North,ana@north.example\n');

@@ -228,7 +228,7 @@ test('A5: the day the authorisation showed binds: a gap changed since never move
 
 test('A6: launchctl setenv, unsetenv and config are refused in every session; the run gets no code-loading variable and no test switch', () => {
   for (const c of ['launchctl setenv FLOORBOSS_HOME /tmp/fb-forged-home', 'launchctl setenv FLOORBOSS_TEST 1', 'launchctl setenv FLOORBOSS_CLAUDE /tmp/c', 'launchctl setenv NODE_OPTIONS --require=/tmp/x.js', 'launchctl unsetenv FLOORBOSS_HOME', 'launchctl config user path /tmp/bin'])
-    assert.match(scheduleRefusal(c) || '', /launchctl .*sets what the jobs it starts are given/, c);
+    assert.match(scheduleRefusal(c) || '', /launchctl .*changes what every job is given/, c);
   // Through the guard, in a session that never ran floorboss.
   const H = clone(BASE);
   const r = hook(H, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'launchctl setenv FLOORBOSS_HOME /tmp/fb-forged-home' }, session_id: 's-fresh', tool_use_id: 'b1' });

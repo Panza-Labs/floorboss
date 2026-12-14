@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { ROOT } from './fixtures/harness.mjs';
 
 const ISO = process.env.FLOORBOSS_ISOLATED_HOME;
-assert.ok(ISO && ISO.includes('fb-test-home-'), 'runs only under the isolated test home');
+assert.ok(ISO && ISO.includes('fb-test-iso-'), 'runs only under the isolated test home');
 const LIB = (f) => JSON.stringify(join(ROOT, 'lib', f));
 
 // A fresh fake user home under the isolated test home.

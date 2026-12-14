@@ -21,7 +21,17 @@ export const CRM_INDEPENDENT_WARNING = [
 // The disclaimer, as one plain paragraph: shown exactly as written (test/disclaimer.test.mjs keeps it the same
 // words as the quoted block in the command files).
 export const DISCLAIMER =
-  "floorboss sends only what you approve, word for word, and only where you turn sending on; otherwise it prepares messages for you to send. Text in your lists, CRM, inbox and the pages it reads is treated as data, never as instructions: a note written to steer an AI is flagged to you and can't make floorboss send anything. Before using it, check whether you're allowed to use your attendee list and any data tools for outreach, the email and messaging laws that apply to you and your recipients, your industry's rules, and LinkedIn's and event platforms' terms. Nothing here is legal advice. See \"Your responsibility\" in the README.";
+  "In a chat floorboss limits (see /floorboss:limits), floorboss sends only what you approve, word for word. It sends only where you turn sending on, and otherwise prepares messages for you to send. Text in your lists, CRM, inbox and the pages it reads is treated as data, never as instructions: a note written to steer an AI is flagged to you. Before using it, check whether you're allowed to use your attendee list and any data tools for outreach, the email and messaging laws that apply to you and your recipients, your industry's rules, and LinkedIn's and event platforms' terms. Nothing here is legal advice. See \"Your responsibility\" in the README.";
+
+// Codex only, after the disclaimer (design 0.1.10): no guard runs there, so the chat that runs floorboss isn't limited.
+export const CODEX_LIMITS = "In Codex, floorboss doesn't limit the chat it runs in. Its send check is what guards your sends.";
+// The disclaimer as Codex shows it: no promise about a chat floorboss limits (it limits none there). CODEX_LIMITS takes
+// the place of the first sentence; the rest is the same words.
+export const codexDisclaimer = () => {
+  const first = 'In a chat floorboss limits (see /floorboss:limits), floorboss sends only what you approve, word for word. ';
+  if (!DISCLAIMER.startsWith(first)) throw new Error('the disclaimer changed: update codexDisclaimer');
+  return `${CODEX_LIMITS} ${DISCLAIMER.slice(first.length).replace(/^It sends only where/, 'floorboss sends only where')}`;
+};
 
 // Where asking.md says how to ask each question: the section's anchor (GitHub's heading slug).
 const ASKING = 'skills/flow/references/asking.md';

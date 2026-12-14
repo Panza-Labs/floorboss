@@ -47,3 +47,6 @@ export const squash = (x) =>
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+
+// What a refusal of a write to one of floorboss's records says to do next (every record-refusal branch).
+export const RECORD_NEXT = 'floorboss changes this through its own steps. Tell me what you want changed.';

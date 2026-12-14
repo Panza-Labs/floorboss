@@ -446,9 +446,8 @@ test('V3-B3 (G1, N38m): the guard itself holds on a search that found them, and 
   assert.ok(!released(H3));
 });
 
-test('V3-B4: a hold that came back at every hour is said once, with how many times, and that floorboss tries again', () => {
-  const H = clone(BASE);
-  const day = new Date(Date.parse(D13)).toLocaleDateString('sv');
+// Ana's timing hold at every hour's run, 07:02 to 14:02 UTC on Tue 13 Oct (09:02 to 16:02 in Amsterdam).
+const hourlyHolds = (H) => {
   const log = [];
   for (let h = 7; h <= 14; h++) {
     const s = `a1b2c3d4-0000-4000-8000-0000000000${h}`;
@@ -457,10 +456,190 @@ test('V3-B4: a hold that came back at every hour is said once, with how many tim
     log.push({ at: t, type: 'held', session: s, event: H.slug, id: H.ana, touch: 2, name: 'Ana Berg', to: ANA, why: "the mailbox wasn't read for them by this run in the last 90 seconds", retry: true });
     log.push({ at: t, type: 'run_stopped', session: s, why: "the draft to \"Ana Berg\" can't go in on its own: the mailbox wasn't read for them by this run in the last 90 seconds" });
   }
-  const sum = inHome(H, () => buildSummary(log, day));
-  assert.match(sum, /Held for you: 1\n- "Ana Berg" \(c001, ana@acme\.test\), follow-up 1: the mailbox wasn't read for them by this run in the last 90 seconds \(held 8 times today, 09:02 Amsterdam time to 16:02 Amsterdam time\)\. floorboss tries again at a later hour\./);
+  return log;
+};
+const HELD_8 = /Held for you: 1\n- "Ana Berg" \(c001, ana@acme\.test\), follow-up 1: the mailbox wasn't read for them by this run in the last 90 seconds \(held 8 times today, 09:02 Amsterdam time to 16:02 Amsterdam time\)\. floorboss tries again at a later hour\./;
+
+test('V3-B4: a hold that came back at every hour is said once, with how many times, and that floorboss tries again', () => {
+  // The summary groups by the event's own day, so the Mac's zone doesn't matter here.
+  const H = clone(BASE);
+  const sum = inHome(H, () => buildSummary(hourlyHolds(H), '2026-10-13'));
+  assert.match(sum, HELD_8);
   assert.equal(sum.split('the last 90 seconds').length - 1, 2, 'once held, once stopped');
   assert.match(sum, /A run stopped early:\n- 09:02 Amsterdam time to 16:02 Amsterdam time \(8 runs\):/);
+});
+
+test('V3-B4b: the summary says each hold on its event\'s own day, wherever the Mac\'s midnight falls', async (t) => {
+  const was = process.env.TZ;
+  t.after(() => {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  });
+  const UD = await import('../lib/unattended-drafts.mjs');
+  const H = clone(BASE);
+  // Kiritimati's midnight is 10:00 UTC, in the middle of Amsterdam's working day: still one day of holds.
+  process.env.TZ = 'Pacific/Kiritimati';
+  assert.match(inHome(H, () => UD.buildSummary(hourlyHolds(H), '2026-10-13')), HELD_8);
+  // Sydney: a hold at 16:30 Amsterdam on Tue 13 is 01:30 on Wed 14 in Sydney. It is told on Tue 13, the day written
+  // at that hour.
+  process.env.TZ = 'Australia/Sydney';
+  const late = [{ at: '2026-10-13T14:30:00.000Z', type: 'held', session: 'a1b2c3d4-0000-4000-8000-000000000099', event: H.slug, id: H.ana, touch: 2, name: 'Ana Berg', to: ANA, why: 'something came in from them' }];
+  assert.match(inHome(H, () => UD.buildSummary(late, '2026-10-13')), /Held for you: 1\n- "Ana Berg"[^\n]*something came in from them/);
+  assert.match(inHome(H, () => UD.buildSummary(late, '2026-10-14')), /Held for you: 0/);
+  assert.deepEqual(inHome(H, () => UD.summaryDays?.(Date.parse('2026-10-13T14:30:00Z'), late)), ['2026-10-13'], 'the summary written then is the event\'s day');
+});
+
+// A second event, in Kiritimati (UTC+14), beside the world's Amsterdam one.
+const kiritimati = (H) => {
+  mkdirSync(join(H.HOME, 'events', 'kir-ev'), { recursive: true });
+  writeFileSync(join(H.HOME, 'events', 'kir-ev', 'event.json'), JSON.stringify({ name: 'Kiri Expo', time_zone: 'Pacific/Kiritimati' }));
+};
+
+test('V3-B4c: one run over two events in far zones: each day with its drafts also says the run and its stop', async () => {
+  const UD = await import('../lib/unattended-drafts.mjs');
+  const H = clone(BASE);
+  kiritimati(H);
+  const s = 'a1b2c3d4-0000-4000-8000-000000000101';
+  // 11:00 UTC on 13 Oct is 13:00 in Amsterdam (13 Oct) and 01:00 in Kiritimati (14 Oct).
+  const log = [
+    { at: '2026-10-13T11:00:00.000Z', type: 'run_started', session: s },
+    { at: '2026-10-13T11:01:00.000Z', type: 'draft_result', ok: true, session: s, event: H.slug, id: H.ana, touch: 2, name: 'Ana Berg', to: ANA },
+    { at: '2026-10-13T11:02:00.000Z', type: 'draft_result', ok: true, session: s, event: 'kir-ev', id: 'c009', touch: 2, name: 'Kai Tem', to: 'kai@kiri.test' },
+    { at: '2026-10-13T11:03:00.000Z', type: 'run_stopped', session: s, why: 'the run reached its time limit' }
+  ];
+  for (const day of ['2026-10-13', '2026-10-14']) {
+    const sum = inHome(H, () => UD.buildSummary(log, day));
+    assert.doesNotMatch(sum, /No unattended run today/, day);
+    assert.match(sum, /Put in your drafts folder: 1\n/, day);
+    assert.match(sum, /A run stopped early:\n- [^\n]*the run reached its time limit/, day);
+  }
+  // A day with nothing of the run says so.
+  assert.match(inHome(H, () => UD.buildSummary(log, '2026-10-15')), /No unattended run today/);
+});
+
+test('V3-B4d: a run that went past an event\'s midnight writes the summary of the day before too', async () => {
+  const UD = await import('../lib/unattended-drafts.mjs');
+  const H = clone(BASE);
+  // Held at 23:50 in Amsterdam on Tue 13; the summary is written at 00:10 on Wed 14 there.
+  const log = [{ at: '2026-10-13T21:50:00.000Z', type: 'held', session: 'a1b2c3d4-0000-4000-8000-000000000102', event: H.slug, id: H.ana, touch: 2, name: 'Ana Berg', to: ANA, why: 'something came in from them' }];
+  assert.deepEqual(inHome(H, () => UD.summaryDays(Date.parse('2026-10-13T22:10:00Z'), log)), ['2026-10-13', '2026-10-14']);
+});
+
+test('V3-B4e: a line said once a day is said once on the event\'s day, wherever the Mac\'s midnight falls', async (t) => {
+  const was = process.env.TZ;
+  t.after(() => {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  });
+  const S = await import('../scripts/scheduled.mjs');
+  const UD = await import('../lib/unattended-drafts.mjs');
+  const H = clone(BASE);
+  process.env.TZ = 'Pacific/Kiritimati';
+  const line = [{ event: H.slug, id: H.ana, touch: 2, name: 'Ana Berg', to: ANA, why: 'floorboss was in use in the 30 minutes before this hour' }];
+  const said = () => inHome(H, () => UD.logEntries().filter((e) => e.type === 'waiting' && e.why === line[0].why).length);
+  const before = said();
+  // The line is stamped with floorboss's clock, as in a run at that time.
+  const at = (iso) => {
+    const now = process.env.FLOORBOSS_NOW;
+    process.env.FLOORBOSS_NOW = iso;
+    try {
+      inHome(H, () => S.logHeldOnce?.(line, Date.parse(iso), { type: 'waiting', daily: true }));
+    } finally {
+      if (now === undefined) delete process.env.FLOORBOSS_NOW;
+      else process.env.FLOORBOSS_NOW = now;
+    }
+  };
+  // 09:30 and 10:30 UTC on 13 Oct: both 13 Oct in Amsterdam, but either side of Kiritimati's midnight.
+  at('2026-10-13T09:30:00Z');
+  at('2026-10-13T10:30:00Z');
+  assert.equal(said() - before, 1, 'once on the event\'s 13 Oct');
+  // The next Amsterdam day it is said again.
+  at('2026-10-14T08:30:00Z');
+  assert.equal(said() - before, 2);
+});
+
+test('V3-B4f: a log line whose time isn\'t a written date names no summary day', async () => {
+  const UD = await import('../lib/unattended-drafts.mjs');
+  const H = clone(BASE);
+  // 2026 as a number: read as a date string it is 1 Jan 2026, so it looked recent, and as a time it is 1970.
+  const now = Date.parse('2026-01-01T12:00:00Z');
+  const log = [
+    { at: 2026, type: 'held', event: H.slug, id: H.ana, touch: 2, why: 'x' },
+    { at: 0, type: 'held', event: H.slug, id: H.ana, touch: 2, why: 'x' },
+    { at: 'nonsense', type: 'held', event: H.slug, id: H.ana, touch: 2, why: 'x' }
+  ];
+  // As with an empty log: the Mac's own today.
+  assert.deepEqual(inHome(H, () => UD.summaryDays(now, log)), [new Date(now).toLocaleDateString('sv')], 'only today, as with an empty log');
+});
+
+test('V3-B4g: the summary\'s quick day lookup gives the same date as todayKeyIn, through a year of zone changes', async () => {
+  const UD = await import('../lib/unattended-drafts.mjs');
+  const { todayKeyIn } = await import('../lib/tz.mjs');
+  const H = clone(BASE);
+  // Zones with half- and quarter-hour offsets, a half-hour summer change, and the dateline.
+  const zones = ['Europe/Amsterdam', 'Pacific/Kiritimati', 'America/Los_Angeles', 'Asia/Kathmandu', 'Australia/Lord_Howe', 'Pacific/Chatham', 'America/St_Johns', 'Pacific/Apia'];
+  const log = [];
+  for (const z of zones) {
+    const slug = z.toLowerCase().replace(/[^a-z]/g, '-');
+    mkdirSync(join(H.HOME, 'events', slug), { recursive: true });
+    writeFileSync(join(H.HOME, 'events', slug, 'event.json'), JSON.stringify({ name: slug, time_zone: z }));
+    for (let t = Date.parse('2026-01-01T00:00:00Z'); t < Date.parse('2027-01-01T00:00:00Z'); t += 97 * 60000 + 13000) log.push({ at: new Date(t).toISOString(), type: 'held', event: slug, z });
+  }
+  const wrong = inHome(H, () => {
+    const day = UD.summaryDayer(log);
+    return log.filter((e) => day.of(e) !== todayKeyIn(e.z, new Date(e.at)));
+  });
+  assert.ok(log.length > 40000);
+  assert.deepEqual(wrong.slice(0, 3), []);
+});
+
+test('V3-B4h: the quick day lookup is exact where a zone changed at 00:01, or by an offset with seconds', async () => {
+  const UD = await import('../lib/unattended-drafts.mjs');
+  const { todayKeyIn } = await import('../lib/tz.mjs');
+  const H = clone(BASE);
+  // St John's changed at 00:01 local until 2011: 02:31 UTC on 29 Oct 2006 was 23:01 on 28 Oct there. Monrovia's
+  // offset until 1972 was -0:44:30: 00:44:40 UTC on 1 Jan 1970 was 00:00:10 on 1 Jan there.
+  const cases = [
+    ['America/St_Johns', '2006-10-29T02:31:00.000Z', '2006-10-28'],
+    ['America/St_Johns', '2006-10-29T02:40:00.000Z', '2006-10-28'],
+    ['Africa/Monrovia', '1970-01-01T00:44:40.000Z', '1970-01-01']
+  ];
+  const log = cases.map(([z, at]) => {
+    const slug = z.toLowerCase().replace(/[^a-z]/g, '-');
+    mkdirSync(join(H.HOME, 'events', slug), { recursive: true });
+    writeFileSync(join(H.HOME, 'events', slug, 'event.json'), JSON.stringify({ name: slug, time_zone: z }));
+    return { at, type: 'held', event: slug };
+  });
+  const got = inHome(H, () => {
+    const day = UD.summaryDayer(log);
+    return log.map((e) => day.of(e));
+  });
+  assert.deepEqual(got, cases.map(([, , want]) => want));
+  assert.deepEqual(got, cases.map(([z, at]) => todayKeyIn(z, new Date(at))));
+});
+
+test('V3-B4i: the quick day lookup\'s cache stays under its cap with one busy zone, and keeps nothing for a bad zone', async () => {
+  const UD = await import('../lib/unattended-drafts.mjs');
+  const H = clone(BASE);
+  for (const [slug, z] of [['ams-q', 'Europe/Amsterdam'], ['bad-q', 'Not/AZone']]) {
+    mkdirSync(join(H.HOME, 'events', slug), { recursive: true });
+    writeFileSync(join(H.HOME, 'events', slug, 'event.json'), JSON.stringify({ name: slug, time_zone: z }));
+  }
+  // 210,000 quarter hours of one zone: more than the cap of 200,000.
+  const base = Date.UTC(2000, 0, 1);
+  const log = [];
+  for (let i = 0; i < 210000; i++) log.push({ at: new Date(base + i * 900000).toISOString(), type: 'held', event: 'ams-q' });
+  log.push({ at: new Date(base).toISOString(), type: 'held', event: 'bad-q' });
+  const cache = inHome(H, () => {
+    const day = UD.summaryDayer(log);
+    for (const e of log) day.of(e);
+    return UD.zoneDayCache?.();
+  });
+  assert.ok(cache, 'the cache can be read');
+  // Every quarter hour kept is counted against the cap, the busy zone's too (other tests may have filled some first).
+  assert.ok(cache.entries <= 200000, `${cache.entries} quarter hours kept`);
+  assert.equal(cache.entries, cache.counted, 'all kept are counted');
+  assert.equal(cache.zones.includes('Not/AZone'), false, 'nothing kept for a zone that throws');
 });
 
 test('V3-B5: the rules this round added each fail a test when taken out', async () => {

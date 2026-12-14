@@ -14,6 +14,8 @@ import { dirname } from 'node:path';
 import { refreshOutbox } from '../../event-outreach/scripts/commands/cards.mjs';
 import { unattendedNext } from './steps/unattended.mjs';
 import { handSend } from './steps/shared.mjs';
+import { limitsDue, limitsStep, withNotice } from './steps/limits.mjs';
+import { disclaimerAcked } from './steps/setup.mjs';
 
 // Steps that only run one of floorboss's own commands (no judgement, no question, no send): next runs them
 // itself and moves on, so Claude gets a turn only where it has something to do. What each reported comes back
@@ -34,7 +36,7 @@ function withAnswerFile(out) {
 export function next(opts) {
   // A scheduled run (/floorboss:followups-due): its own steps, for the follow-ups its ticket names, and nothing else.
   if (opts.unattended) return unattendedNext(opts);
-  return withAnswerFile(nextStepOut(opts));
+  return withNotice(withAnswerFile(nextStepOut(opts)));
 }
 function nextStepOut(opts) {
   const ran = [];
@@ -52,6 +54,9 @@ function nextStepOut(opts) {
     if (ob.event && readJson(join(dirname(configPath()), 'events', ob.event, 'event.json'), {}).mock)
       spawnSync(process.execPath, [script('event-context'), 'onboarding', '--new-event'], { encoding: 'utf8', env: process.env });
   }
+  // The chat limits question (steps/limits.mjs): once per chat, right after the disclaimer, before anything that reads a
+  // list, a CRM, a mailbox or the web (which_event and every step after it).
+  if (limitsDue() && readJson(join(dirname(configPath()), 'config.json'), {}).disclaimer_ack === true) return { ...limitsStep(), event: opts.event || null };
   if (!opts.event) {
     const sess = sessionEvent(nowMs);
     const evs = listEvents(nowMs);
@@ -80,6 +85,16 @@ function nextStepOut(opts) {
     if (sess) opts = { ...opts, event: sess.slug || null };
   }
   if (opts.event) makeCurrent(opts.event);
+  // The mock event keeps its own yes to the disclaimer: the question comes right after it there too.
+  if (limitsDue()) {
+    let acked = false;
+    try {
+      acked = disclaimerAcked(context(opts.event || null, opts));
+    } catch {
+      acked = false;
+    }
+    if (acked) return { ...limitsStep(), event: opts.event || null };
+  }
   // The outbox page, checked at every step and rebuilt when anything it is built from changed since (the ledger, a list
   // or a setting edited by hand, what another event's record lends this one, the day): the page a user copies from is
   // current. The check reads file sizes and times (page-inputs.mjs); the event is loaded only to rebuild. A page that

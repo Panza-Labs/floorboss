@@ -3,14 +3,15 @@
 // Claude's own file tools (Read, Grep, Glob, Write, Edit, MultiEdit, NotebookEdit): no read of keys or
 // credentials, no write to floorboss's records, and during a run no write outside the data and temp folders.
 import { existsSync, lstatSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { join, resolve, sep, posix } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { home, sensitiveKind, secretPlace, realPath, linkRefusal, recordFile, hardLinkRefusal, followed } from '../../lib/paths.mjs';
+import { home, sensitiveKind, secretPlace, realPath, linkRefusal, recordFile, hardLinkRefusal, followed, credentialJsonName } from '../../lib/paths.mjs';
 import { SECRET_NAME, SECRET_SEARCH } from '../../lib/security.mjs';
 import { PLUGIN_ROOT } from '../plugin-root.mjs';
 import { lockNote } from './run.mjs';
 import { LABEL_PREFIX } from '../../lib/unattended.mjs';
 import { inRecords } from '../../lib/autosend/guard-record.mjs';
+import { RECORD_NEXT } from './shared.mjs';
 
 // Claude's own file tools (Read, Grep, Glob, Write, Edit, NotebookEdit).
 export const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
@@ -43,6 +44,8 @@ export function globForms(g) {
           .replace(/\[[^\]]*\]?/g, '*')
           .replace(/\?/g, '*')
           .replace(/\*{3,}/g, '**')
+          // A run of "**/" is one: twelve in a row made a pattern whose matching took seconds.
+          .replace(/(?:\*\*\/){2,}/g, '**/')
       )
     )
   ];
@@ -73,21 +76,65 @@ const SECRET_SAMPLES = [
   'certs/server.pem',
   'keys/id_rsa'
 ];
+// The places AI tools keep logins and MCP keys (0.1.10). These are matched only for a glob that starts at the home
+// folder (a ~ or home path, or a Glob whose folder is the home folder): a project's own .mcp.json or .codex stays
+// searchable, and "**/*.json" or "**/settings.json" in a project isn't a key search.
+const HOME_SECRET_SAMPLES = [
+  '.codex/auth.json',
+  '.codex/config.toml',
+  '.gemini/oauth_creds.json',
+  '.gemini/settings.json',
+  '.cursor/mcp.json',
+  '.mcp.json',
+  '.codeium/windsurf/mcp_config.json',
+  'credentials.json',
+  '.config/github-copilot/apps.json',
+  '.cache/huggingface/token',
+  '.kaggle/kaggle.json',
+  'Library/Application Support/Claude/claude_desktop_config.json',
+  'Library/Application Support/Code/User/settings.json'
+];
 const globRe = (p) =>
   p
     .split(/(\*\*\/|\*\*|\*)/)
     .map((x) => (x === '**/' ? '(?:.*/)?' : x === '**' ? '.*' : x === '*' ? '[^/]*' : x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')))
     .join('');
-export function globSeeksSecrets(g) {
+// base: the folder a relative glob runs in (Glob's path, or the working folder), when known.
+// No glob anyone needs is over 2,000 characters; a longer one is refused as a key search before it is compiled
+// (its brace spellings and wildcards made matching slow).
+const GLOB_MAX = 2000;
+export function globSeeksSecrets(g, base = null) {
+  if (String(g ?? '').length > GLOB_MAX) return true;
   const hh = homedir();
+  // Plain letters in the glob as written ("?" and "[…]" count, so ".?????/*" is a search), apart from "*", "/", a
+  // leading "~" and any "../" on the way up: "*x/*" or ".c*/*" from the home folder lists ~/.codex, "../*" from a
+  // project doesn't.
+  const letters = String(g ?? '')
+    .replace(/^~(?=\/|$)/, '')
+    .replace(/(^|\/)\.\.(?=\/|$)/g, '$1')
+    .replace(/[*/]/g, '').length;
+  const homes = [...new Set([resolve(hh), realPath(hh)].map((h) => h.replace(/\\/g, '/')))];
+  const bases = typeof base === 'string' ? [...new Set([resolve(base), realPath(base)].map((b) => b.replace(/\\/g, '/')))] : [];
   return globForms(g).some((f) => {
     if (SECRET_SEARCH.test(f)) return true;
+    // A credential, service-account or OAuth client JSON file by name ("**/*credentials*.json").
+    if (f.split('/').some(credentialJsonName)) return true;
     let p = f.replace(/^~(?=\/|$)/, hh);
     const anchored = p === hh || p.startsWith(`${hh}/`);
     p = anchored ? p.slice(hh.length + 1) : p.replace(/^\/+/, '');
-    if (p.replace(/[*/]/g, '').length < 2) return false;
     const re = new RegExp(`${anchored ? '^' : '(^|/)'}${globRe(p)}$`, 'i');
-    return SECRET_SAMPLES.some((s) => re.test(s) || re.test(`${hh.slice(1)}/${s}`));
+    if (p.replace(/[*/]/g, '').length >= 2 && SECRET_SAMPLES.some((s) => re.test(s) || re.test(`${hh.slice(1)}/${s}`))) return true;
+    // The home-level places (HOME_SECRET_SAMPLES): the glob as a whole path (a ~ glob, an absolute one, or a relative
+    // one joined to its folder with ".." taken out), matched against each place's whole path. A glob from the home
+    // folder or above it ("**/.codex/**" from "/", "*/.codex/*" from home's parent, "../.codex/*" from ~/project)
+    // reaches them; one inside a project never does. A glob with no plain letter ("**/*", "../*") isn't a search for
+    // them.
+    if (letters < 1) return false;
+    const whole = /^~(?=\/|$)/.test(f) ? [f.replace(/^~/, hh)] : f.startsWith('/') ? [f] : bases.map((b) => posix.normalize(`${b}/${f}`));
+    return whole.some((w) => {
+      const wre = new RegExp(`^${globRe(w)}$`, 'i');
+      return homes.some((h) => HOME_SECRET_SAMPLES.some((s) => wre.test(`${h}/${s}`)));
+    });
   });
 }
 // The paths a file tool call names (Glob's pattern only when it is an absolute or ~ path, once per spelling,
@@ -244,8 +291,8 @@ export function schedulePathRefusal(value, text = '') {
     return `${v.slice(0, 200)} is a folder launchd loads jobs from, floorboss's among them: a connected tool doesn't move, replace or remove it.`;
   const homes = [resolve(home()), realPath(home())].map((h) => h.toLowerCase());
   const mine = spots.some((x) => homes.some((h) => x === `${h}${sep}unattended` || x.startsWith(`${h}${sep}unattended${sep}`) || x === `${h}${sep}today.html`));
-  if (mine) return `${v.slice(0, 200)} is one of floorboss's own records for what it runs on its own (its off switch, log and page), which only its scripts write.`;
-  if (inRecords(p, home())) return `${v.slice(0, 200)} is in the folder where floorboss's safety check keeps its notes of the commands it checked. Only the safety check writes there.`;
+  if (mine) return `${v.slice(0, 200)} is one of floorboss's own records for what it runs on its own (its off switch, log and page), which only its scripts write. ${RECORD_NEXT}`;
+  if (inRecords(p, home())) return `${v.slice(0, 200)} is in the folder where floorboss's safety check keeps its notes of the commands it checked. Only the safety check writes there. ${RECORD_NEXT}`;
   // Any other record of floorboss's (a ledger, a saved agenda's page or marker): not a connected tool's to write.
   let record = false;
   try {
@@ -253,7 +300,7 @@ export function schedulePathRefusal(value, text = '') {
   } catch {
     record = false;
   }
-  return record ? `${v.slice(0, 200)} is one of floorboss's own records, which only its scripts write (an edited record could make a send look approved).` : null;
+  return record ? `${v.slice(0, 200)} is one of floorboss's own records, which only its scripts write (an edited record could make a send look approved). ${RECORD_NEXT}` : null;
 }
 function launchdRefusal(p, input) {
   const spots = spotsOf(p);
@@ -304,7 +351,8 @@ export function fileRefusal(tool, input, run = { active: false }) {
   const searches = tool === 'Grep' || tool === 'Glob';
   // A search by name for keys or credentials ("**/.ssh/*", "**/*_history"), wherever it starts: Glob's
   // pattern, and the file filter of either tool.
-  if (searches && [tool === 'Glob' ? input?.pattern : null, input?.glob].some((g) => typeof g === 'string' && globSeeksSecrets(g)))
+  const base = typeof input?.path === 'string' && input.path.trim() ? expand(input.path) : process.cwd();
+  if (searches && [tool === 'Glob' ? input?.pattern : null, input?.glob].some((g) => typeof g === 'string' && globSeeksSecrets(g, base)))
     return `that search looks for keys, credentials or private history, and floorboss never lets Claude read those.`;
   for (const p of pathsOf(tool, input)) {
     if (inside(realPath(p), realPath(PLUGIN_ROOT))) {
@@ -352,9 +400,9 @@ export function fileRefusal(tool, input, run = { active: false }) {
     }
     // The one-use records of floorboss's safety check, by what the folder is on disk (lib/autosend/guard-record.mjs).
     if (inRecords(p, home()) || inRecords(realPath(p), home()))
-      return `${p} is in the folder where floorboss's safety check keeps its notes of the commands it checked. Only the safety check writes there.`;
+      return `${p} is in the folder where floorboss's safety check keeps its notes of the commands it checked. Only the safety check writes there. ${RECORD_NEXT}`;
     if (recordFile(p))
-      return `${p} is one of floorboss's own records, which only its scripts write (an edited record could make a send look approved). Use the floorboss command that changes it.`;
+      return `${p} is one of floorboss's own records, which only its scripts write (an edited record could make a send look approved). ${RECORD_NEXT}`;
     // Where the write really lands: through every link on the way, one whose target isn't there yet included.
     const landsIn = (x) => inside(x, realPath(home())) || [tmpdir(), '/tmp', '/private/tmp'].some((r) => existsSync(r) && inside(x, realPath(r)));
     let lands = null;

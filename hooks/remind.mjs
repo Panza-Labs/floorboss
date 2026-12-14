@@ -21,7 +21,7 @@ import { sessionHeld } from '../lib/runlock.mjs';
 import { isMain } from '../lib/main.mjs';
 import { writeText } from '../lib/jsonio.mjs';
 import { readBriefState, todayPage, unattendedDir } from '../lib/unattended.mjs';
-import { unseen, logEntries, toldFile, summaryFile, dayOf } from '../lib/unattended-drafts.mjs';
+import { unseen, logEntries, toldFile, summaryFile, summaryDayer } from '../lib/unattended-drafts.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // Words of a report about what already happened (not plans): sends, replies, bookings and their changes.
@@ -124,7 +124,8 @@ export function briefLine(now = nowMs()) {
 // What floorboss did on its own since the user last looked (lib/unattended-drafts.mjs unseen): one line, once for each
 // new thing. The first attended floorboss run shows it in full.
 export function unattendedLine() {
-  const news = unseen(logEntries());
+  const log = logEntries();
+  const news = unseen(log);
   if (!news.length) return null;
   const last = news[news.length - 1].at;
   try {
@@ -141,9 +142,18 @@ export function unattendedLine() {
   const held = news.filter((e) => e.type === 'held').length;
   const other = news.length - drafts - held;
   const parts = [`${drafts} follow-up draft${drafts === 1 ? '' : 's'} put into your drafts folder`, `${held} held for you`, ...(other ? [`${other} other thing${other === 1 ? '' : 's'} to look at`] : [])];
-  // The day's summary file is named only when it is there.
-  const file = summaryFile(dayOf(last));
-  const where = existsSync(file) ? `; the day's summary is ${clean(file, 300)}` : '';
+  // The summary of each day these are on (each by its event's own date, as the summary groups it), named only when
+  // it is there. More than three days: the folder they are in.
+  const dayer = summaryDayer(log);
+  const files = [...new Set(news.map((e) => dayer.of(e)).filter(Boolean))].sort().map(summaryFile).filter((f) => existsSync(f));
+  const where =
+    files.length === 1
+      ? `; the day's summary is ${clean(files[0], 300)}`
+      : files.length > 3
+        ? `; the summaries of those days are in ${clean(unattendedDir(), 300)}`
+        : files.length
+          ? `; the summaries are ${files.slice(0, -1).map((f) => clean(f, 300)).join(', ')} and ${clean(files[files.length - 1], 300)}`
+          : '';
   return `floorboss worked on its own since the user last looked (nothing was sent): ${parts.join(', ')}. /floorboss:start shows it first${where}. Tell the user this in one line. Nothing else.`;
 }
 

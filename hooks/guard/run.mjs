@@ -17,19 +17,31 @@ import { PLUGIN_ROOT } from '../plugin-root.mjs';
 // What the run-lock refusals say: to the user, who decides; never an instruction to Claude to lift it.
 // hosts: the event sites the user let in (site_allowed), shown when a page was refused, so the user sees
 // exactly which sites beyond the fixed ones the browser may open.
-export const WHY_HELD = 'This chat ran floorboss and read text from your lists, CRM or the web, which can hide instructions.';
-export const OTHERS_FREE = 'Any other chat, or a new one, is not limited.';
+// True whatever the chat did after its first step: it may have read nothing yet (only the disclaimer step ran).
+export const WHY_HELD = 'This chat ran floorboss, which reads text from outside, like your lists. That text can hide instructions.';
+export const OTHERS_FREE = 'A new chat is not limited.';
+// The run's own rules (connected tools, the browser, the files Claude reads and writes, launchctl) hold in a chat that
+// ran floorboss whichever answer it gave to the security choice (lib/limits.mjs covers only the wide limits).
+export const ANY_ANSWER = 'This rule holds until this chat ends or you type /clear, whatever your Security answer was.';
+export const NEW_CHAT = 'Open a new chat for this.';
 // Why a run's limits hold for this call, and which chat they end with: this one, or for a subagent, the one that started it.
-export const SUBAGENT_WHY = 'This call comes from a subagent of a chat that ran floorboss. That chat read text from your lists, CRM or the web, which can hide instructions.';
+export const SUBAGENT_WHY = 'This call comes from a subagent of a chat that ran floorboss. floorboss reads text from outside, like your lists. That text can hide instructions.';
 export const heldWhy = (run) => (run?.subagent ? { why: SUBAGENT_WHY, chat: 'that chat' } : { why: WHY_HELD, chat: 'this chat' });
-export function lockNote(run, hosts = null) {
+// wide: the refusal comes from a rule that holds only with the wide limits (the web rules, hooks/guard.mjs). For a chat
+// that ran floorboss the caller adds the next step itself (guard/limits.mjs nextLine), and the rule doesn't hold under
+// "Other tasks too", so the note says neither.
+export function lockNote(run, hosts = null, { wide = false } = {}) {
   const at = run.until ? `${run.until.slice(11, 16)} UTC (${run.until})` : null;
   const when = run.subagent
-    ? ` ${SUBAGENT_WHY} ${OTHERS_FREE}${at ? ` The limit lifts when that chat ends, or at ${at} at the latest.` : ''}`
+    ? wide && run.session
+      ? ` ${SUBAGENT_WHY}`
+      : ` ${SUBAGENT_WHY} This rule holds until that chat ends, whatever its Security answer was. ${NEW_CHAT}`
     : run.session
-      ? ` ${WHY_HELD} ${OTHERS_FREE} /clear or a new session lifts it${at ? `, and it lifts by itself at ${at}` : ''}.`
+      ? wide
+        ? ` ${WHY_HELD}`
+        : ` ${WHY_HELD} ${ANY_ANSWER} ${NEW_CHAT}`
       : at
-        ? ` It ends when the run finishes, or at ${at} at the latest.`
+        ? ` It ends when the run finishes, or at ${at} if floorboss stays idle until then.`
         : run.unreadable
           ? ` floorboss's run lock (${run.path}) can't be read, so floorboss counts a run as under way.`
           : '';

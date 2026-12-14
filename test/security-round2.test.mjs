@@ -191,7 +191,7 @@ test('Grep: a key-named file filter is refused; content over the home folder or 
 });
 
 // L2. The session backstop starts again on the session's file tool calls.
-test('run lock: a guarded file tool call in the session that ran floorboss refreshes its stamp; README states the 12 hours', () => {
+test('run lock: a guarded file tool call in the session that ran floorboss refreshes its stamp; README promises no 12-hour lift', () => {
   const H = setup({ attendees: 'Name,Title,Company,Email\nAna Berg,COO,Acme,ana@acme.test\n' });
   const old = new Date(Date.now() - 11 * 3600000).toISOString();
   writeFileSync(join(H.HOME, 'active.json'), JSON.stringify({ v: 2, at: old, sessions: { 'sess-a': old, 'sess-b': old } }));
@@ -201,7 +201,8 @@ test('run lock: a guarded file tool call in the session that ran floorboss refre
   assert.equal(lock.sessions['sess-b'], old, 'another session\'s stamp stays');
   assert.equal(lock.at, old, 'the run\'s own time stays');
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
-  assert.match(readme, /12 hours/);
+  assert.doesNotMatch(readme, /at the latest 12 hours/);
+  assert.match(readme.replace(/\s+/g, ' '), /the limits stay until the session ends\./);
 });
 
 // L3. The agenda page loads nothing and runs nothing.

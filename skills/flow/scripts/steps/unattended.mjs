@@ -25,7 +25,7 @@ import {
   logEntries,
   unseen,
   buildSummary,
-  dayOf,
+  summaryDayer,
   optinFor,
   authorisable,
   authorisedLines,
@@ -242,14 +242,16 @@ export function unattendedSeenStep(x) {
     return null;
   }
   if (!news.length) return null;
-  const days = [...new Set(news.map((e) => dayOf(e.at)).filter(Boolean))].sort();
   let entries = [];
   try {
     entries = logEntries();
   } catch {
     entries = [];
   }
-  const text = days.map((d) => buildSummary(entries, d)).join('\n\n');
+  // Each one on its event's own day, as the summary groups it.
+  const dayer = summaryDayer(entries);
+  const days = [...new Set(news.map((e) => dayer.of(e)).filter(Boolean))].sort();
+  const text = days.map((d) => buildSummary(entries, d, dayer)).join('\n\n');
   return step('unattended_summary', 'floorboss did some things on its own since you last looked: they come first.', {
     tell_user: text,
     ask: {

@@ -241,8 +241,8 @@ test('1e: a subagent is limited only when the session that started it ran floorb
 
 test('2: the block messages say why in one plain sentence and that other chats are free; no lift is offered', () => {
   const note = lockNote({ active: true, session: true, until: '2026-11-25T22:00:00.000Z' });
-  assert.match(note, /This chat ran floorboss and read text from your lists, CRM or the web, which can hide instructions\./);
-  assert.match(note, /Any other chat, or a new one, is not limited\./);
+  assert.match(note, /This chat ran floorboss, which reads text from outside, like your lists\. That text can hide instructions\./);
+  assert.match(note, /This rule holds until this chat ends or you type \/clear, whatever your Security answer was\. Open a new chat for this\./);
   assert.match(lockNote({ active: true, session: true, subagent: true }), /subagent of a chat that ran floorboss/);
   const H = mkdtempSync(join(tmpdir(), 'fb-018-msg-'));
   const now = new Date().toISOString();
@@ -255,8 +255,8 @@ test('2: the block messages say why in one plain sentence and that other chats a
   ]) {
     const r = guardIn(H, { session_id: 'sess-a', ...input }, args);
     assert.equal(r.status, 2, input.tool_name);
-    assert.match(r.stderr, /This chat ran floorboss and read text from your lists, CRM or the web, which can hide instructions\./, input.tool_name);
-    assert.match(r.stderr, /Any other chat, or a new one, is not limited\./, input.tool_name);
+    assert.match(r.stderr, /This chat ran floorboss, which reads text from outside, like your lists\. That text can hide instructions\./, input.tool_name);
+    assert.match(r.stderr, /To do this, open a new chat\. floorboss's own steps still work here\./, input.tool_name);
     assert.doesNotMatch(r.stderr, /lift-lock|unlock|--lift/, input.tool_name);
   }
 });

@@ -67,7 +67,8 @@ test('the empty folder is left as it is once something is in it, or another fold
 test('the read-walk tests leave no temp folder of theirs or of floorboss behind', () => {
   const T = realpathSync(mkdtempSync(join(tmpdir(), 'fb-cleanup-')));
   try {
-    const r = spawnSync(process.execPath, ['--test', join(ROOT, 'test', 'read-walk-cwd-restore.test.mjs')], {
+    // The spec reporter named: Node 22 prints TAP by default when its output isn't a terminal, and Node 25 prints spec.
+    const r = spawnSync(process.execPath, ['--test', '--test-reporter=spec', join(ROOT, 'test', 'read-walk-cwd-restore.test.mjs')], {
       encoding: 'utf8',
       cwd: ROOT,
       // Its own run, not a part of this one (the test runner's marker for its children taken off).

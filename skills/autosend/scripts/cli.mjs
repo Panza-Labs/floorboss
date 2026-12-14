@@ -23,7 +23,7 @@ import { approvedNext, approvedAnswer, runFlowOf, loadRun, FLOW as APPROVED_FLOW
 import { harness } from '../../../lib/harness.mjs';
 import { readback, approve, revoke } from '../../../lib/autosend/approval.mjs';
 import { dueNow } from '../../../lib/autosend/plan.mjs';
-import { start, end, unlock, repair, laptopWrite, initRepo, publishedWhy, readLock, isRepo, remoteUrl, headOf, pinWhy, redact, repoConfigWhy, confirmRemote, bareUrl, dataRemote, LOCK_LIVE_MS, PAUSE_STEPS } from '../../../lib/autosend/sync.mjs';
+import { start, end, unlock, repair, laptopWrite, initRepo, publishedWhy, readLock, isRepo, remoteUrl, headOf, pinState, redact, repoConfigWhy, confirmRemote, bareUrl, dataRemote, LOCK_LIVE_MS, PAUSE_STEPS } from '../../../lib/autosend/sync.mjs';
 import { next, checked, sent, sendGapMs } from './driver.mjs';
 import { holdWords, draftsNext, draftsAnswer, overdueDays, overdueQuery, overdueFrom, heldQuery, heldFrom, TOOLS as DRAFT_TOOLS, MODE as DRAFTS_MODE, Refused as DraftsRefused } from '../../../lib/autosend/drafts.mjs';
 import { dailyTaskText, chatgptLink, dayTime, DEFAULT_TIME, TASK_NAME } from '../../../lib/autosend/dailytask.mjs';
@@ -382,8 +382,10 @@ async function setup(opts) {
   if (!opts['private-said'] || String(opts['private-said']).trim().length < 2)
     return { private: 'unconfirmed', repo: url, ask: `Ask the user: "Is ${m[1]}/${m[2]} a private repo, and is the token for it limited to that one repo?" Run setup again with --private-said and their words.` };
   // The pin is the code that will run: a floorboss folder with changes not committed has none.
-  const dirty = pinWhy(FLOORBOSS);
-  if (dirty) throw new Error(`${dirty}. Commit or undo them (or use a clean copy of floorboss), then run setup again. Nothing was set up.`);
+  // Git that didn't or couldn't run says why on its own: there are no changes to commit then.
+  const pin = pinState(FLOORBOSS);
+  if (pin.refused) throw new Error(`${pin.refused}. Nothing was set up.`);
+  if (pin.dirty) throw new Error(`${pin.dirty}. Commit or undo them (or use a clean copy of floorboss), then run setup again. Nothing was set up.`);
   // The user confirmed this repo: floorboss pushes the data folder to it and nowhere else from now on.
   const rec = confirmRemote({ home: h, url });
   if (rec.stop) throw new Error(`${rec.stop}. Nothing was set up.`);

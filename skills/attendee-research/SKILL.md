@@ -14,10 +14,12 @@ license: Apache-2.0
   claims without a URL are dropped.
 - `prompt --event <slug> [--url <list page>] [--must-meet "A, B"]`: writes `collect-prompt.md`.
 
-Research is done by the `attendee-researcher` agent (web search and fetch only), one contact at a time,
-with only name, title, company, segment, source hints and a search budget. A company brief also gets the user's
-company and goal; no search query ever contains either. Professional public information only;
-nothing about anyone's personal life.
+Research is done by the `attendee-researcher` agent (web search and fetch only), one contact at a time.
+It gets only the person's name and title. It also gets their company and segment name, and a search budget. A
+company brief also gets the user's company and goal; no search query ever contains either. Professional public information only;
+nothing about anyone's personal life. The flow writes each brief to a file in the event's `briefs/` folder.
+The step gives one line naming that file. Send it as the agent's whole prompt, as written. The guard hands the
+researcher the file's text and starts it with nothing else.
 
 The collection prompt is generic: no code for any particular platform. It tells the user's own browser
 agent to read only, stay on the event's site, never visit LinkedIn, skip hidden profiles, go slowly, stop

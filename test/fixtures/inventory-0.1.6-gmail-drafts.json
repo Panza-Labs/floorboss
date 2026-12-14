@@ -1,0 +1,34 @@
+{
+  "items": [
+    {
+      "type": "mcp",
+      "name": "claude_ai_Gmail",
+      "transport": "session",
+      "source": "this session",
+      "kinds": [
+        "email"
+      ]
+    }
+  ],
+  "found": {
+    "outbound": [],
+    "voice": [],
+    "company_context": [],
+    "crm": [],
+    "email": [
+      "mcp:claude_ai_Gmail"
+    ],
+    "calendar": [],
+    "enrichment": [],
+    "browser": [],
+    "chat": [],
+    "research": []
+  },
+  "outbound": "none",
+  "writers": [],
+  "counts": {
+    "skills": 0,
+    "agents": 0,
+    "mcp": 1
+  }
+}

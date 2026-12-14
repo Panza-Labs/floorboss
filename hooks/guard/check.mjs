@@ -14,7 +14,7 @@ import { leaves, recent, fold } from './shared.mjs';
 import { lockNote } from './run.mjs';
 import { isBrowser, argRefusal, runReads, browserServerKnown, givenServer, readsOnly, foundServer, templateFits } from './connectors.mjs';
 import { enrichServerTool, enrichRefusal } from './lookups.mjs';
-import { inboxRefusal, navRefusal, logNavRefusal, windowSiteRefusal, windowRefusal } from './browser.mjs';
+import { inboxRefusal, navRefusal, logNavRefusal, windowSiteRefusal, windowRefusal, eventAppHosts, windowQueries } from './browser.mjs';
 
 export function check(
   input,
@@ -32,6 +32,7 @@ export function check(
     enrichUsed = [],
     hosts = [],
     pages = [],
+    apps = null,
     asks = [],
     tasks = [],
     contacts = [],
@@ -98,7 +99,8 @@ export function check(
     // pages floorboss has a reason to (navRefusal).
     // During a run a browser_* tool on a server not known to be a browser is that server's: the rules below decide it.
     if (browser && (!run.active || browserServerKnown(m[1], m[2]))) {
-      const nav = navRefusal(m[2], input.tool_input || {}, hosts, pages, asks);
+      // apps: the event-app hosts the events name (read only for a browser call); the window's searches: its listed people.
+      const nav = navRefusal(m[2], input.tool_input || {}, hosts, pages, asks, { apps: apps ?? eventAppHosts(), ...windowQueries(browserSend, crmLog) });
       if (nav) return `${nav}${lockNote(run, hosts)}`;
       const logNav = crmLog && !browserSend ? logNavRefusal(m[2], input.tool_input || {}) : null;
       if (logNav) return logNav;
@@ -137,7 +139,7 @@ export function check(
       return readsOnly(m[2])
         ? null
         : `${m[2]} on ${m[1]} isn't a read floorboss uses, and a floorboss run is under way: while floorboss runs, a connector it hasn't set up yet may only be read with the tools floorboss checks for.${note}`;
-    return `${m[2]} is on ${m[1]}, which floorboss wasn't given and didn't find at setup, and a floorboss run is under way: while floorboss runs, it calls only the connectors it uses (anything else could carry what this session read). ${m[1]} is available again when the run ends.${note}`;
+    return `${m[2]} is on ${m[1]}, which floorboss wasn't given and didn't find at setup, and a floorboss run is under way: while floorboss runs, it calls only the connectors it uses (anything else could carry what this session read).${note}`;
   }
   const args = input.tool_input || {};
   const got = leaves(args);

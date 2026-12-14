@@ -8,7 +8,8 @@ import { crmReaderHint } from '../../../connectors/scripts/tasks.mjs';
 import { plural } from '../../../../lib/plural.mjs';
 import { step, node, handSend } from './shared.mjs';
 import { ownerSaid } from '../../../../lib/names.mjs';
-import { ANSWER_FORMAT, helpFor, DISCLAIMER, HAND_SEND_ASKS, withWhy } from './wording.mjs';
+import { ANSWER_FORMAT, helpFor, DISCLAIMER, codexDisclaimer, HAND_SEND_ASKS, withWhy } from './wording.mjs';
+import { harness } from '../../../../lib/harness.mjs';
 import { coworkerCounts, customerCounts, lostCounts } from './counts.mjs';
 import { intakeSteps } from './intake.mjs';
 
@@ -108,18 +109,22 @@ export function signOffStep(c) {
   });
 }
 
+// The user's yes to the disclaimer: the mock's is kept in the mock's own settings, so it never stands for the real start.
+export const disclaimerAcked = (c) =>
+  c.event?.event?.mock === true ? c.event.settings?.disclaimer_ack === true || c.event.event.settings?.disclaimer_ack === true : c.cfg?.disclaimer_ack === true;
+
 // Before there is an event: the disclaimer, the scan of what is connected, the first questions, the event itself.
 export function setupSteps(x) {
   const { c } = x;
   const cfg = c.cfg;
-  // The mock's yes is kept in the mock's own settings, so it never stands for the real start.
-  const acked =
-    c.event?.event?.mock === true ? c.event.settings?.disclaimer_ack === true || c.event.event.settings?.disclaimer_ack === true : cfg.disclaimer_ack === true;
+  const acked = disclaimerAcked(c);
   if (!acked)
     return step('disclaimer', 'Before anything else, the user confirms they have read what floorboss does and does not do.', {
       ask: {
         id: 'disclaimer',
-        question: `${DISCLAIMER}\n\nHave you read this?`,
+        // In Codex no guard runs, so the chat isn't limited (design 0.1.10): the disclaimer opens by saying so, in place
+        // of its first sentence about a chat floorboss limits (wording.mjs codexDisclaimer).
+        question: `${harness() === 'codex' ? codexDisclaimer() : DISCLAIMER}\n\nHave you read this?`,
         show_as: 'the question text exactly as given: one plain paragraph, then the question (no quote marks, no line breaks inside it)',
         options: ["I've read it"],
         answer_format: 'the word ok'

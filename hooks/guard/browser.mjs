@@ -3,8 +3,24 @@
 // The browser: where it may go during a run, and the two windows the user can open (sending notes in an event
 // app or LinkedIn, logging to the CRM): which pages, which actions, which keys, and what may be typed.
 import { join } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
 import { home } from '../../lib/paths.mjs';
-import { siteKind, isBrowserReadTool, isNavigateTool, bareBrowserTool, readUrl, pageKey, looksLikeUrl, hostAllowed, crmPageAllowed, carriesData, tenantCrmHost, URL_CAP } from '../../lib/security.mjs';
+import {
+  siteKind,
+  isBrowserReadTool,
+  isNavigateTool,
+  bareBrowserTool,
+  readUrl,
+  pageKey,
+  looksLikeUrl,
+  hostAllowed,
+  crmPageAllowed,
+  carriesData,
+  tenantCrmHost,
+  URL_CAP,
+  EVENT_APP_HOSTS,
+  CRM_WEB_HOSTS
+} from '../../lib/security.mjs';
 import { verifySend, eventRecord, approvalHash } from '../../lib/sendcheck.mjs';
 import { loadEvent } from '../../lib/event.mjs';
 import { leaves, readJsonStrict, recent, squash } from './shared.mjs';
@@ -33,18 +49,204 @@ export function inboxRefusal(args, config) {
   return null;
 }
 
+// The fixed hosts (event apps floorboss knows, LinkedIn, CRM web apps) open with no prompt, so an address there
+// is held to the shapes floorboss's own reading uses: anything more could carry what this session read.
+//
+// Queries floorboss needs, and nothing else (a fragment never; an empty "#" carries nothing):
+// - page=<1 to 4 digits> on an event app: the list reading goes "one page at a time"
+//   (skills/attendee-research/scripts/collect-prompt.mjs; the flow's list_source "app" answer).
+// - q, query, search or keyword=<a listed person's name> on an event app, in the send window only: the app's
+//   people search opened by its link with their name (skills/flow/scripts/steps/channels.mjs app_send_window;
+//   test/sims/lib/generated.mjs app_send_one).
+// - q, query, search or term=<a listed contact's name, part of it, company or email> on a CRM web app, in the
+//   CRM log window only: "find each contact" (skills/event-outreach/scripts/commands/crm-log.mjs; sims crm_log).
+//   An email in an address is still refused (carriesData), so that search is typed into the page instead.
+// Paths: LinkedIn opens /in/<slug> (letters, digits, hyphens, at most 100) and /messaging (its own yes guards
+// it, inboxRefusal); floorboss reads no company page, no old /pub page and no profile sub-page in the browser.
+// On an event app or CRM web app a path is at most PATH_CAP characters of letters, digits and . _ ~ = -
+// between slashes (people lists, profiles and CRM records all fit); the saved list page opens as saved.
+// What a page does after it opens (a redirect, its own script) no hook can see: SECURITY.md says so.
+const PATH_CAP = 120;
+const SEGMENT = /^[\p{L}\p{N}._~=-]*$/u;
+const LI_PATH = /^\/in\/[\p{L}\p{N}-]{1,100}\/?$|^\/messaging(\/|\/thread\/[a-z0-9_=-]{1,100}\/?)?$/u;
+const APP_SEARCH = new Set(['q', 'query', 'search', 'keyword']);
+const CRM_SEARCH = new Set(['q', 'query', 'search', 'term']);
+const under = (host, root) => host === root || host.endsWith(`.${root}`);
+const fixedKind = (u) => siteKind(u) || (CRM_WEB_HOSTS.some((r) => under(u.host, r)) ? 'crm' : null);
+// An event app's own hosts, which only the vendor runs: the bare name, www. and app.
+const appRoot = (host) => EVENT_APP_HOSTS.find((r) => under(host, r));
+const ownAppHost = (host) => {
+  const r = appRoot(host);
+  return !!r && [r, `www.${r}`, `app.${r}`].includes(host);
+};
+
+// The event-app hosts the events name in event.json (app_url in its settings), which only floorboss's own
+// commands write. With the site_allowed hosts these open with no prompt; another app subdomain asks.
+// Each event is read on its own: a damaged event.json, or a mock event's, names no host and stops nothing else.
+export function eventAppHosts() {
+  const dir = join(home(), 'events');
+  if (!existsSync(dir)) return [];
+  const out = new Set();
+  for (const slug of readdirSync(dir)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug) || notRealEvent(slug)) continue;
+    let ev;
+    try {
+      ev = readJsonStrict(join(dir, slug, 'event.json'), null);
+    } catch {
+      continue;
+    }
+    for (const v of [ev?.settings?.app_url, ev?.app_url]) {
+      const u = typeof v === 'string' ? readUrl(v) : null;
+      if (u?.host && !u.odd && siteKind(u) === 'app') out.add(u.host.replace(/^www\./, ''));
+    }
+  }
+  return [...out];
+}
+
+// The values a window's search may carry: a listed person's whole name, its parts, and (for the CRM) company and email.
+const nameForms = (name) => {
+  const n = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  return n.length ? [n.join(' '), n[0], n.slice(1).join(' '), n[n.length - 1]] : [];
+};
+export function windowQueries(browserSend, crmLog) {
+  const appQueries = browserSend
+    ? browserItems(browserSend.event)
+        .filter((x) => (browserSend.ids || []).includes(`${x.id}:${x.touch}`))
+        .flatMap((x) => nameForms(x.name))
+    : [];
+  const crmQueries = crmLog ? logItems(crmLog.event).flatMap((x) => [...nameForms(x.name), x.company, x.email, `${x.name || ''} ${x.company || ''}`]) : [];
+  return { appQueries, crmQueries };
+}
+
+// Why an address on a fixed host can't open: { deny } for a shape floorboss never uses, { ask } for an event-app
+// subdomain no event names, or null.
+export function fixedShape(tool, u, { named = [], pages = [], appQueries = [], crmQueries = [] } = {}) {
+  const kind = fixedKind(u);
+  if (!kind) return null;
+  let url;
+  try {
+    url = new URL(u.href);
+  } catch {
+    return { deny: `${tool}: that address can't be read, and a floorboss run is under way.` };
+  }
+  const where = kind === 'linkedin' ? 'LinkedIn' : kind === 'app' ? 'an event app' : 'a CRM web app';
+  if (url.hash.length > 1)
+    return { deny: `${tool} was asked to open ${u.host} with a fragment (#…) in the address, and a floorboss run is under way: on ${where} the browser opens plain pages only. Open it without the part after #.` };
+  const saved = pages.includes(pageKey(u)) && !url.search;
+  const params = [...url.searchParams];
+  if (url.search.length > 1) {
+    const listed = (vals) => {
+      const set = new Set(vals.filter((v) => v != null && String(v).trim()).map(squash));
+      return (v) => set.has(squash(v));
+    };
+    const okApp = listed(appQueries),
+      okCrm = listed(crmQueries);
+    const fits =
+      params.length === 1 &&
+      (kind === 'app'
+        ? (params[0][0] === 'page' && /^\d{1,4}$/.test(params[0][1])) || (APP_SEARCH.has(params[0][0]) && okApp(params[0][1]))
+        : kind === 'crm' && CRM_SEARCH.has(params[0][0]) && okCrm(params[0][1]));
+    if (!fits)
+      return {
+        deny: `${tool} was asked to open ${u.host}${u.path.slice(0, 40)} with a query (?…), and a floorboss run is under way. On ${where} the browser allows only two queries. These are a list's page number and a search for a listed person. Try the page without the query.${kind === 'app' ? ' If the list needs it, ask the user for the attendee export file.' : ''}`
+      };
+  }
+  if (kind === 'linkedin') {
+    if (!LI_PATH.test(u.path))
+      return { deny: `${tool} was asked to open LinkedIn's ${u.path.slice(0, 40)}, and a floorboss run is under way: on LinkedIn the browser opens only a person's profile (/in/<name>) and your messages (/messaging).` };
+    return null;
+  }
+  if (!saved && (u.path.length > PATH_CAP || !u.path.split('/').every((s) => SEGMENT.test(s))))
+    return {
+      deny: `${tool} was asked to open ${u.host}${u.path.slice(0, 40)}…, and a floorboss run is under way: on ${where} the browser opens only short plain paths. They hold at most ${PATH_CAP} characters. Each part may use letters and digits. It may also use the marks . _ ~ = -`
+    };
+  const bare = u.host.replace(/^www\./, '');
+  if (kind === 'app' && !ownAppHost(u.host) && !named.some((h) => String(h).toLowerCase().replace(/^www\./, '') === bare))
+    return {
+      ask: `floorboss: the browser is about to open ${u.host}, an event app address that no event of yours names:\n\n${u.href.slice(0, 300)}\n\nAllow only if this is your event's own page in that app.`
+    };
+  return null;
+}
+
+// The values of a browser call that are read as addresses: its address fields (url, href, link, uri), and on a
+// navigate tool any other text that looks like an address, so an address can't hide in a field this skips.
+// A navigate tool's other fields (Claude in Chrome's tabId, chrome-devtools' type "url", a timeout or waitUntil)
+// are no address and are left alone.
+const ADDRESS_FIELD = /(^|\.)(url|href|link|uri)$/i;
+export function navValues(tool, args) {
+  const nav = isNavigateTool(tool);
+  return leaves(args).filter(([p, v]) => {
+    const s = String(v ?? '').trim();
+    if (!s) return false;
+    if (ADDRESS_FIELD.test(p)) return true;
+    return nav && typeof v === 'string' && (looksLikeUrl(s) || !!readUrl(s));
+  });
+}
+
+// The fields a navigate call may carry beside its address, with the values each may take. Anything else (a
+// browser's launch options, a proxy, a page script, a nested object, a flag starting "--") is refused: a field
+// floorboss doesn't know could change where every later request goes or what the page runs.
+const DIGITS = (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 0) || (typeof v === 'string' && /^\d{1,12}$/.test(v));
+const ONE_OF = (...xs) => (v) => typeof v === 'string' && xs.includes(v);
+const BOOL = (v) => typeof v === 'boolean';
+const WAIT_UNTIL = ONE_OF('load', 'domcontentloaded', 'networkidle', 'networkidle0', 'networkidle2', 'commit');
+const NAV_FIELDS = {
+  tabId: DIGITS,
+  timeout: DIGITS,
+  type: ONE_OF('url', 'back', 'forward', 'reload'),
+  waitUntil: WAIT_UNTIL,
+  'waitUntil[]': WAIT_UNTIL,
+  ignoreCache: BOOL,
+  background: BOOL,
+  handleBeforeUnload: ONE_OF('accept', 'decline')
+};
+const NAV_ADDRESS = new Set(['url', 'href', 'link', 'uri']);
+export function navFieldRefusal(tool, args) {
+  if (!isNavigateTool(tool)) return null;
+  for (const [p, v] of leaves(args)) {
+    if (NAV_ADDRESS.has(p) && (v == null || typeof v === 'string')) continue;
+    const ok = NAV_FIELDS[p];
+    if (ok && ok(v) && !String(v).startsWith('--')) continue;
+    const field = String(p).split(/[.[]/)[0] || p;
+    return `${tool} was given a field floorboss doesn't let a page-opening call carry ("${field.slice(0, 40)}"), and a floorboss run is under way. Open the page with its address only.`;
+  }
+  return null;
+}
+
+// Any browser call, read or not, in a run or a window: no field that changes the browser itself (its launch
+// options, a proxy, a page script, the "dangerous" switch), at any depth, and no value written as a flag ("--…").
+const BROWSER_KEY = /^(launchoptions|allowdangerous|initscript|browseroptions)$|proxy/i;
+export function browserKeyRefusal(tool, args) {
+  for (const [p, v] of leaves(args)) {
+    const key = String(p)
+      .split(/\.|\[\]/)
+      .find((k) => BROWSER_KEY.test(k));
+    const flag = typeof v === 'string' && v.trimStart().startsWith('--');
+    if (!key && !flag) continue;
+    const field = key || String(p).split(/\.|\[\]/).filter(Boolean).pop() || 'a value';
+    return `${tool} was given "${field.slice(0, 40)}", which ${key ? 'changes the browser itself' : 'is written as a browser flag (--…)'}, and floorboss has the browser limited now. Call it without that field.`;
+  }
+  return null;
+}
+
 // Where a browser call would go during a run or a window: only to pages floorboss has a reason to open.
 // The event's own site (a site_allowed host) is a site floorboss knows nothing else about: only the list page
 // the user gave opens without a word; any other page there is put to the user first (pushed to asks, with the
 // whole address). A port is part of the page (lib/security.mjs pageKey): "expo.example:8443" is another site
 // unless the saved list page has that port, and any other address with a port of its own is never opened.
-export function navRefusal(tool, args, hosts, pages = [], asks = []) {
+export function navRefusal(tool, args, hosts, pages = [], asks = [], { apps = [], appQueries = [], crmQueries = [] } = {}) {
+  const own = browserKeyRefusal(tool, args);
+  if (own) return own;
+  const field = navFieldRefusal(tool, args);
+  if (field) return field;
   const ports = pages
     .map((p) => readUrl(p, { ports: true }))
     .filter((u) => u?.port)
     .map((u) => `${u.host}:${u.port}`);
-  const vals = leaves(args)
-    .filter(([p, v]) => (isNavigateTool(tool) || /(^|\.)(url|href|link|uri)$/i.test(p)) && String(v ?? '').trim())
+  const vals = navValues(tool, args)
     .map(([, v]) => [String(v), readUrl(v, { ports })]);
   for (const [raw, u] of vals) {
     if (!u) {
@@ -57,6 +259,13 @@ export function navRefusal(tool, args, hosts, pages = [], asks = []) {
     if (carry) return `${tool}: ${carry}, and a floorboss run is under way: a link can carry what this session read out of it.`;
     if (!hostAllowed(u, hosts))
       return `${tool} was asked to open ${u.host}${u.port ? `:${u.port}` : ''}${u.path.slice(0, 40)}, and a floorboss run is under way: the browser opens only LinkedIn profiles, the event apps floorboss knows, your CRM's web app and the event's own site then.`;
+    // The fixed hosts: only the shapes floorboss's own reading uses (fixedShape), and an app subdomain no event names asks.
+    const shape = fixedShape(tool, u, { named: [...hosts, ...apps], pages, appQueries, crmQueries });
+    if (shape?.deny) return shape.deny;
+    if (shape?.ask) {
+      asks.push(shape.ask);
+      continue;
+    }
     // A customer's own subdomain of a CRM (anyone can have one): the user says it's theirs.
     if (tenantCrmHost(u.host)) {
       asks.push(
@@ -75,8 +284,7 @@ export function navRefusal(tool, args, hosts, pages = [], asks = []) {
 
 // Inside the CRM log window the browser opens only the CRM's contact, record, search and task pages.
 export function logNavRefusal(tool, args) {
-  const vals = leaves(args)
-    .filter(([p, v]) => (isNavigateTool(tool) || /(^|\.)(url|href|link|uri)$/i.test(p)) && String(v ?? '').trim())
+  const vals = navValues(tool, args)
     .map(([, v]) => [String(v), readUrl(v)]);
   for (const [raw, u] of vals) {
     if (!u && /^(back|forward|reload)$/i.test(raw.trim())) continue;
@@ -140,7 +348,7 @@ export function windowSiteRefusal(tool, args, w) {
   }
   const linkedinOk = items.some((x) => x.where === 'LinkedIn') && (sending.channels || []).includes('linkedin') && !!sending.linkedin_ack;
   const appOk = items.some((x) => x.where !== 'LinkedIn');
-  const urls = leaves(args).filter(([p, v]) => (isNavigateTool(tool) || /(^|\.)(url|href|link|uri)$/i.test(p)) && String(v ?? '').trim());
+  const urls = navValues(tool, args);
   for (const [, v] of urls) {
     const u = readUrl(v);
     const site = siteKind(u);

@@ -41,6 +41,9 @@ The answer has `step`, `why` (plain words, say it to the user when it helps), an
   Each has `name` (the agent to run), its input as either `input` (an object: paste it as JSON) or
   `input_file` (a file: paste its whole content, exactly as written, never a summary; the agent can't open
   files), `write` (where its reply goes) and `then` (the command to run once the reply is written).
+  The researcher (`floorboss:attendee-researcher`) comes with a `prompt`, one line naming its brief file. Send that
+  line as the agent's whole prompt, as written. The guard hands the researcher the file's text and starts it with
+  nothing else.
 - `call`: an MCP call the guard checks. `item` has the exact `to`, `subject`, `body` and `thread_id`; call
   the recipe for `task` with them word for word, write the tool's answer as `receipt_format` to the receipt
   file, run `then`. Claude Code asks the user before every send; if they decline, say so and run `next`.

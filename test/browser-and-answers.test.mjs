@@ -34,8 +34,10 @@ test('browser window: typing a listed note asks the user by name; typing other l
   const other = guard(H, 'mcp__claude-in-chrome__computer', { action: 'type', text: 'Hi Ana, '.repeat(20) + 'this is a message nobody approved, written by the session into the page.' }, NOW);
   assert.equal(other.status, 2, 'unlisted long text is refused');
   assert.match(other.stderr, /listed notes only/);
-  const url = guard(H, 'mcp__claude-in-chrome__navigate', { url: 'https://app.grip.events/profile/' + 'x'.repeat(150) }, NOW);
+  // An event app's path is capped at 120 characters since 0.1.10 (test/browser-fixed-hosts.test.mjs); one just under it.
+  const url = guard(H, 'mcp__claude-in-chrome__navigate', { url: 'https://app.grip.events/profile/' + 'x'.repeat(110) }, NOW);
   assert.equal(url.status, 0, 'a long URL is not text');
+  assert.equal(guard(H, 'mcp__claude-in-chrome__navigate', { url: 'https://app.grip.events/profile/' + 'x'.repeat(150) }, NOW).status, 2, 'a path over the cap is refused');
 });
 
 test('onboarding answer file: a question id maps to its answer; a setting question or an unknown key is refused', () => {

@@ -63,3 +63,37 @@ test('the words: the Codex skill, the task prompt (either Gmail tool naming), RE
   assert.match(sec, /There is no guard in Codex\. floorboss trusts the model with sending/);
   assert.match(read('CHANGELOG.md'), /Auto-send from the cloud \(Codex, Gmail only\)/);
 });
+
+test('setup says why git stopped, in one plain message: a filter it can\'t switch off, or no git at all', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { execFileSync } = await import('node:child_process');
+  const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
+  const ready = () => {
+    const { HOME } = world({ touches: 1 });
+    git(HOME, ['init', '-q', '-b', 'main']);
+    git(HOME, ['remote', 'add', 'origin', 'https://github.com/test-user/fb-data.git']);
+    return HOME;
+  };
+  const SAID = ['setup', '--private-said', 'yes it is private, token is for that repo only'];
+  // A filter in the user's settings that only floorboss's own checkout includes: the data folder's git reads fine,
+  // and the pin check is the one that stops.
+  const floorbossGitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: ROOT, encoding: 'utf8' }).trim();
+  const withFilter = (name) => {
+    const xdg = mkdtempSync(join(tmpdir(), 'fb-xdg-'));
+    mkdirSync(join(xdg, 'git'));
+    writeFileSync(join(xdg, 'inc'), `[filter "${name}"]\n\tclean = cat\n`, 'latin1');
+    writeFileSync(join(xdg, 'git', 'config'), `[includeIf "gitdir:${floorbossGitDir}"]\n\tpath = ${join(xdg, 'inc')}\n`);
+    return { XDG_CONFIG_HOME: xdg };
+  };
+  const eq = autosend(ready(), SAID, { extra: withFilter('a=b') });
+  assert.equal(eq.ERROR, 'floorboss: your git settings have a filter named "a=b". floorboss can\'t switch off a filter with "=" in its name, so it stopped before this git step. Rename that filter in your git settings, then try again. Nothing was set up.\n');
+  const bytes = autosend(ready(), SAID, { extra: withFilter('c\xe9') });
+  assert.equal(bytes.ERROR, 'floorboss: your git settings have a filter whose name isn\'t plain text ("c?"). floorboss can\'t switch it off, so it stopped before this git step. Rename that filter in your git settings, then try again. Nothing was set up.\n');
+  // No git: a PATH that has node and nothing else.
+  const bin = mkdtempSync(join(tmpdir(), 'fb-bin-'));
+  symlinkSync(process.execPath, join(bin, 'node'));
+  const nogit = autosend(ready(), SAID, { extra: { PATH: bin } });
+  assert.equal(nogit.ERROR, "floorboss: Setup refused: git wasn't found on this computer, so floorboss stopped before this git step. Nothing was set up.\n");
+});

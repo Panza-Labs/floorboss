@@ -51,7 +51,9 @@ test('commands: no unscoped Read, Write, Edit, Grep or WebFetch; writes are scop
       assert.ok(tools.includes(judge) && tools.every((t) => !/^(Write|Edit|MultiEdit|NotebookEdit)\(/.test(t) || t === judge), `${f}: writes scoped to the judgement files`);
       continue;
     }
-    assert.ok(tools.includes('Write(~/.floorboss/**)') && tools.includes('Edit(~/.floorboss/**)'), `${f}: writes scoped to the data folder`);
+    // limits.md writes nothing (0.1.10): it pre-approves no write at all.
+    if (f !== 'limits.md') assert.ok(tools.includes('Write(~/.floorboss/**)') && tools.includes('Edit(~/.floorboss/**)'), `${f}: writes scoped to the data folder`);
+    else assert.ok(tools.every((t) => !/^(Write|Edit|MultiEdit|NotebookEdit)\b/.test(t)), `${f}: no write pre-approved`);
     assert.ok(tools.every((t) => !/^(Write|Edit)\(/.test(t) || /^(Write|Edit)\(~\/\.floorboss\/\*\*\)$/.test(t)), `${f}: no other write scope`);
   }
   const hooks = JSON.parse(readFileSync(join(ROOT, 'hooks/hooks.json'), 'utf8')).hooks;
@@ -130,7 +132,8 @@ test('run: the browser opens only LinkedIn profiles, known event apps, CRM web a
   const nav = (url, hosts = []) => check({ tool_name: 'mcp__claude-in-chrome__navigate', tool_input: { url } }, { config: {}, active: RUN, hosts });
   assert.equal(nav('https://www.linkedin.com/in/ana-berg-example/'), null);
   assert.equal(nav('https://app.grip.events/x/profile/1'), null);
-  assert.equal(nav('https://app.hubspot.com/contacts/search?q=a'), null);
+  assert.equal(nav('https://app.hubspot.com/contacts/search'), null);
+  assert.match(nav('https://app.hubspot.com/contacts/search?q=a') || '', /query/, 'a CRM search is only the log window\'s, for a listed contact (0.1.10)');
   assert.equal(nav('https://expo.example/speakers', ['expo.example']), null, 'the event\'s own site');
   assert.match(nav('https://evil.test/?d=secret') || '', /opens only LinkedIn profiles/);
   assert.match(nav('https://www.linkedin.com/feed/') || '', /opens only/, 'LinkedIn, but not a profile');
@@ -235,7 +238,7 @@ test('run lock: bound to the session running floorboss; run-end keeps it for tha
   assert.ok(existsSync(join(H.HOME, 'active.json')), 'run-end doesn\'t lift it for the session that read the run');
   const a = guard(H, 'mcp__crm__delete_contact', { id: '1' }, { session: 'sess-a' });
   assert.equal(a.status, 2);
-  assert.match(a.stderr, /\/clear or a new session lifts it/);
+  assert.match(a.stderr, /until this chat ends or you type \/clear, whatever your Security answer was/);
   assert.doesNotMatch(a.stderr, /delete \S*active\.json/);
   assert.equal(guard(H, 'mcp__crm__delete_contact', { id: '1' }, { session: 'sess-b' }).status, 0, 'another session isn\'t held after run-end');
   assert.match(fileRefusal('Write', { file_path: OUTSIDE }, MINE) || '', /outside/);

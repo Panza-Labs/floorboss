@@ -7,3 +7,4 @@ evals/results/
 *.log
 .claude/
 /floorboss/
+/.fb-ph-test-*/

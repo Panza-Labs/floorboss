@@ -27,6 +27,6 @@ If a call is refused, fails, or returns something you can't follow, do nothing e
 then its `run_end`, and stop. Never retry a call the guard refused, and never call any other tool.
 
 **When this command ends** (done, or stopped), run
-`node "${CLAUDE_PLUGIN_ROOT}/skills/flow/scripts/cli.mjs" run-end`. It ends floorboss's run lock (it never limits another session. A call naming no session stays held for at most 30 minutes after floorboss's last script.). This session stays held to reads and floorboss's own
-scripts until it ends, or at the latest 12 hours after its last floorboss step; floorboss's scheduler ends it when the
+`node "${CLAUDE_PLUGIN_ROOT}/skills/flow/scripts/cli.mjs" run-end`. It ends floorboss's run lock (it never limits another session. A call naming no session stays held until the run ends or floorboss is idle for 30 minutes). This session stays held to reads and floorboss's own
+scripts until it ends; floorboss's scheduler ends it when the
 run is over, as `/clear` or a new session lifts them in an attended run.

@@ -90,8 +90,8 @@ test('incident: session A runs floorboss; session B, which never did, keeps ever
   const a = w.calls({ session: A });
   assert.deepEqual(codes(a), ALL(2), Object.values(a).map((r) => r.stderr).join('\n'));
   for (const k of ['bash', 'agent', 'send', 'write', 'fetch']) {
-    assert.match(a[k].stderr, /This chat ran floorboss and read text from your lists, CRM or the web, which can hide instructions\./, k);
-    assert.match(a[k].stderr, /Any other chat, or a new one, is not limited\./, k);
+    assert.match(a[k].stderr, /This chat ran floorboss, which reads text from outside, like your lists\. That text can hide instructions\./, k);
+    assert.match(a[k].stderr, /[Oo]pen a new chat/, k);
   }
   // A subagent of B: not limited. A subagent of A: limited, bound by its session_id or by where its transcript sits.
   assert.deepEqual(codes(w.calls({ session: B, agent: 'agent-b1', transcript: w.subB })), ALL(0));

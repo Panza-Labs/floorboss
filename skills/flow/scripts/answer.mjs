@@ -39,6 +39,9 @@ const ANY_TIME = new Set(['which_event', 'followup_gap', 'crm_name']);
 
 export function answer(opts) {
   need(opts, 'ask');
+  // The chat limits answer is never saved here: floorboss's guard records it from the question itself (lib/limits.mjs).
+  if (/^(chat_)?limits$/.test(String(opts.ask)))
+    throw new Error("floorboss records how this chat is limited from the question itself, never from a typed answer. Nothing was saved. Run flow next.");
   // The event chosen for this run, as next uses it (never the last one set up, unless that's the one chosen).
   const sess = !opts.event && opts.ask !== 'which_event' ? sessionEvent(nowFrom(opts).getTime()) : null;
   if (opts.ask !== 'which_event' && (opts.event || sess?.slug)) makeCurrent(opts.event || sess.slug);

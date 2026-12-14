@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // The shell (Bash): recognising a call to one of floorboss's own scripts, holding such a call to plain
 // characters and plain quoting, and saving or forgetting a connection mid-run.
+import { statSync, lstatSync, realpathSync, readdirSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, sep, dirname, resolve as resolvePath } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { home, allowedPath, readChecked, realPath } from '../../lib/paths.mjs';
 import { sameServer } from '../../lib/security.mjs';
 import { bareToolName } from '../../skills/connectors/scripts/tasks.mjs';
@@ -15,6 +16,7 @@ import { foundServer } from './connectors.mjs';
 import { ROUTINE_COMMANDS, CLAUDE_COMMANDS } from '../../lib/autosend/common.mjs';
 import { locate, wordPath } from './script-identity.mjs';
 import { RECORDS_NAME } from '../../lib/autosend/guard-record.mjs';
+import { RECORD_NEXT } from './shared.mjs';
 
 // The folder of the one-use records (lib/autosend/guard-record.mjs), named in a shell command in any way the guard
 // reads: refused, in any session. Text only: a name built when the command runs is not seen (SECURITY.md).
@@ -22,7 +24,20 @@ const RECORDS_RE = new RegExp(RECORDS_NAME.replace(/-/g, '[-_]?'), 'i');
 export function recordsRefusal(command) {
   const t = String(command ?? '');
   if (!RECORDS_RE.test(t) && !RECORDS_RE.test(normPath(t)) && !RECORDS_RE.test(shellWords(t).join(' '))) return null;
-  return "this names the folder where floorboss's safety check keeps its notes of the commands it checked. Only the safety check writes there.";
+  return `this names the folder where floorboss's safety check keeps its notes of the commands it checked. Only the safety check writes there. ${RECORD_NEXT}`;
+}
+// The chat limits records (lib/limits.mjs: limits.json, chat-reads.json, limits-asked.json), named in a shell command
+// beside floorboss's name or its data folder: refused, in any session. Text only, as above: a name built when the
+// command runs is not seen, and a chat whose shell is free can still reach them (SECURITY.md, "Limits we know about").
+// The three names exactly, as whole path parts (a disk may ignore case): rate-limits.json or chat_limits.json is not one.
+const LIMITS_RE = /(?:^|[\s\/'"=:<>|;&(){}`,])(?:limits|chat-reads|limits-asked)\.json(?=$|[\s'"<>|;&(){}`,])/i;
+export function limitsRecordRefusal(command, dataDir = home()) {
+  const t = String(command ?? '');
+  const forms = [t, normPath(t), shellWords(t).join(' ')];
+  if (!forms.some((x) => LIMITS_RE.test(x))) return null;
+  const base = String(dataDir).split(/[\\/]/).filter(Boolean).pop() || '.floorboss';
+  if (!forms.some((x) => /floorboss/i.test(x) || x.includes(base) || x.includes(String(dataDir)))) return null;
+  return `this names floorboss's record of how your chats are limited. ${RECORD_NEXT}`;
 }
 
 // A Bash call that runs one of floorboss's own scripts: the run lock is tied to this session from now on. (autosend's
@@ -405,12 +420,23 @@ function readOnlyLook(command) {
 // FLOORBOSS_HOME, FLOORBOSS_TEST or NODE_OPTIONS set this way would reach the follow-up job). It does not ask whether
 // that word is launchctl's own subcommand, so "man launchctl | grep bootstrap" and a sentence that holds both words
 // are refused too: the cost of not guessing.
+// Since 0.1.10 the words that load, enable or start a job (or run a command through launchctl) are refused this way
+// only in a chat that ran floorboss, with either answer to the chat limits question (`wide`). In any other chat they
+// are refused only beside a name of floorboss's own job or files (ownJobRefusal, below). setenv, unsetenv and config
+// reach floorboss's job without naming it, so they stay refused in every chat.
 const LAUNCHCTL = /\blaunchctl\b/i;
-const STARTS = /\b(bootstrap|load|enable|kickstart|start|submit|asuser|bsexec|setenv|unsetenv|config)\b/i;
-const startsJob = (t) => {
+const JOB_WORDS = /\b(bootstrap|load|enable|kickstart|start|submit|asuser|bsexec)\b/i;
+const ENV_WORDS = /\b(setenv|unsetenv|config)\b/i;
+const afterLaunchctl = (re) => (t) => {
   const at = t.search(LAUNCHCTL);
-  return at >= 0 && STARTS.test(t.slice(at));
+  return at >= 0 && re.test(t.slice(at));
 };
+const loadsJob = afterLaunchctl(JOB_WORDS);
+const setsEnv = afterLaunchctl(ENV_WORDS);
+const setsEnvWhy = () => "this names launchctl with a word that changes what every job is given (setenv, unsetenv or config). floorboss's scheduled job is among those jobs. Run it yourself in your own terminal.";
+// The wide rule holds in a chat that ran floorboss whichever answer it gave to the security choice.
+const LOADS_WIDE = () =>
+  "this names launchctl with a word that loads or starts a launchd job, and this chat ran floorboss. This rule holds until this chat ends or you type /clear, whatever your Security answer was. Open a new chat for this. floorboss's own job is loaded only from your own terminal.";
 const INSTALLER = /unattended(\.mjs|\s*[*?[{])/i;
 // The unattended run's token, which only the launcher hands to the Claude Code run it starts, and the launcher's
 // follow-up drafts mode, which only macOS's scheduler starts: no session names either.
@@ -452,14 +478,641 @@ function readings(text) {
   const plain = strip(raw.replace(/\\\r?\n/g, ''));
   return [raw, plain, plain.replace(/[{},]/g, ''), plain.replace(/[{},]/g, ' '), strip(raw.replace(/\\[nrt]/g, ' '))];
 }
-const YOURS =
-  'is done by you, the user, from your own terminal, never from a Claude session. Turning it off is always allowed: node "${CLAUDE_PLUGIN_ROOT}/scripts/unattended.mjs" off (or status, to see what is installed).';
+// The off switch with the plugin's real folder (the user's terminal has no CLAUDE_PLUGIN_ROOT).
+const OFF_CMD = `node "${PLUGIN_ROOT}/scripts/unattended.mjs" off`;
+const YOURS = `is done by you, the user, from your own terminal, never from a Claude session. Turning it off is always allowed: ${OFF_CMD} (or status, to see what is installed).`;
+// A name rule reads only the words: a read or a note that names these is refused too.
+const INSTALLER_WHY = `this names floorboss's unattended.mjs with something other than "off" or "status". The guard reads only the words, so even a read like git diff can be refused. Installing or switching on what floorboss runs on its own is done in your own terminal. To turn it off, use ${OFF_CMD}.`;
+const FOLDER_WHY = `this names floorboss's unattended folder. It holds the off switch and the log. Only floorboss's own scripts write there. The guard reads only the words. So even a read or a note can be refused. To read a file there, use the Read tool. In a note, leave out the folder's name. To turn unattended runs off, use ${OFF_CMD}.`;
+
+// ---------- launchctl in a chat that never ran floorboss: floorboss's own job and files only ----------
+// A text names floorboss's own job or files when it holds: the word floorboss (the job's label, the data folder's
+// usual name, the plugin's), a scheduled.mjs or an unattended.mjs (or either with a wildcard on its end), the plugin's
+// folder (its path, its real path or ${CLAUDE_PLUGIN_ROOT}), or floorboss's data folder by its path. Lower case: the
+// disk doesn't tell the cases apart. A path counts only whole: a folder whose name only starts the same is another.
+const OWN_SCRIPT = /(?<![\w.-])(?:scheduled|unattended)(?:\.mjs|\s*[*?[{])/i;
+const PLUGIN_VAR = /\$\{?CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_])/i;
+const hasPath = (text, p) => {
+  for (let at = text.indexOf(p); at >= 0; at = text.indexOf(p, at + 1)) {
+    const before = at > 0 ? text[at - 1] : '';
+    const after = text[at + p.length] ?? '';
+    if (!/[\w.~-]/.test(before) && !/[\w.-]/.test(after)) return true;
+  }
+  return false;
+};
+const ownPaths = () =>
+  [...new Set([...ROOT_FORMS(), ...[home(), realPath(home())].flatMap((h) => [h, normPath(h)])])]
+    .map((p) => String(p).replace(/[\\/]+$/, '').toLowerCase())
+    .filter((p) => p.length > 1);
+function namesOwn(text, paths = ownPaths()) {
+  const t = String(text);
+  if (/floorboss/i.test(t) || OWN_SCRIPT.test(t) || PLUGIN_VAR.test(t)) return true;
+  const low = t.toLowerCase();
+  return paths.some((p) => hasPath(low, p));
+}
+// A launchd file's text, decoded as Apple's reader decodes a string (the same reading as hooks/guard/files.mjs, kept
+// here so the two rules don't load each other): character references with any number of leading zeros, the five named
+// entities and CDATA markers. A binary property list keeps a string as plain bytes, or as two bytes a character: read as
+// it is and with the zero bytes taken out.
+// An XML file is read with its real comments taken out first: launchd ignores them, so a comment that mentions
+// floorboss can't make a job run any of it (the owner's own job, 2026-12-12). "Real" as an XML reader sees it, in one
+// walk: a "<!--" inside CDATA, a processing instruction, the DOCTYPE or a tag (an attribute's value) is not one, and is
+// kept with the text around it. Entities are decoded only after, so "&lt;!--" in a string is text. A comment left
+// open takes nothing out (such a file doesn't load). The old text format is read whole, comments included.
+// (hooks/guard/files.mjs, which guards writes, still reads comments left in as well.)
+const xmlRef = (n) => (Number.isFinite(n) && n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '');
+const decodedPlist = (s) =>
+  s
+    .replace(/<!\[CDATA\[|\]\]>/g, '')
+    .replace(/&#x0*([0-9a-f]{1,6});/gi, (_, h) => xmlRef(parseInt(h, 16)))
+    .replace(/&#0*([0-9]{1,7});/g, (_, d) => xmlRef(Number(d)))
+    .replace(/&(quot|apos|lt|gt);/g, (_, n) => ({ quot: '"', apos: "'", lt: '<', gt: '>' })[n])
+    .replace(/&amp;/g, '&')
+    .replace(/\\/g, '/');
+function withoutComments(s) {
+  let out = '';
+  let i = 0;
+  const upTo = (end, from) => {
+    const j = s.indexOf(end, from);
+    return j < 0 ? s.length : j + end.length;
+  };
+  while (i < s.length) {
+    const lt = s.indexOf('<', i);
+    if (lt < 0) {
+      out += s.slice(i);
+      break;
+    }
+    out += s.slice(i, lt);
+    let j;
+    if (s.startsWith('<!--', lt)) {
+      const end = s.indexOf('-->', lt + 4);
+      if (end < 0) return s;
+      // A "--" inside is not well-formed XML: such a comment is kept, text and all, rather than guessed at.
+      if (s.slice(lt + 4, end).includes('--')) {
+        out += s.slice(lt, end + 3);
+        i = end + 3;
+        continue;
+      }
+      i = end + 3;
+      continue;
+    } else if (s.startsWith('<![CDATA[', lt)) j = upTo(']]>', lt + 9);
+    else if (s.startsWith('<?', lt)) j = upTo('?>', lt + 2);
+    else if (/^<!DOCTYPE/i.test(s.slice(lt, lt + 9))) {
+      // Kept whole. Its internal subset ends at a "]" outside a processing instruction, a comment or a quoted value.
+      let k = lt + 9;
+      for (let q = null; k < s.length; k++) {
+        const c = s[k];
+        if (q) {
+          if (c === q) q = null;
+        } else if (c === '"' || c === "'") q = c;
+        else if (c === '[' || c === '>') break;
+      }
+      if (s[k] === '[') {
+        k++;
+        while (k < s.length) {
+          if (s.startsWith('<?', k)) k = upTo('?>', k + 2);
+          else if (s.startsWith('<!--', k)) k = upTo('-->', k + 4);
+          else if (s[k] === '"' || s[k] === "'") {
+            const e = s.indexOf(s[k], k + 1);
+            k = e < 0 ? s.length : e + 1;
+          } else if (s[k] === ']') {
+            k++;
+            break;
+          } else k++;
+        }
+        j = upTo('>', k);
+      } else j = Math.min(k + 1, s.length);
+    } else {
+      // A tag, through its quoted values.
+      let q = null;
+      for (j = lt + 1; j < s.length; j++) {
+        const c = s[j];
+        if (q) {
+          if (c === q) q = null;
+        } else if (c === '"' || c === "'") q = c;
+        else if (c === '>') break;
+      }
+      j = Math.min(j + 1, s.length);
+    }
+    out += s.slice(lt, j);
+    i = j;
+  }
+  return out;
+}
+// The old (OpenStep) text format's escapes: \ooo, \Uxxxx and a backslash before any other character.
+const oldDecoded = (s) =>
+  s
+    .replace(/\\U([0-9a-fA-F]{4})/g, (_, h) => xmlRef(parseInt(h, 16)))
+    .replace(/\\([0-7]{1,3})/g, (_, o) => xmlRef(parseInt(o, 8)))
+    .replace(/\\(.)/g, '$1');
+// The file's text in each form a reader could take it: a binary property list raw (with and without its zero bytes),
+// UTF-16 by its byte-order mark, else UTF-8 and single bytes with zero bytes taken out.
+function fileTexts(buf) {
+  if (buf.subarray(0, 6).toString('latin1') === 'bplist') {
+    const raw = buf.toString('latin1');
+    return { bin: true, forms: [raw, raw.replace(/\0/g, '')] };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xfe) return { forms: [buf.subarray(2).toString('utf16le')] };
+  if (buf[0] === 0xfe && buf[1] === 0xff) {
+    let sw = Buffer.from(buf.subarray(2));
+    if (sw.length % 2) sw = sw.subarray(0, sw.length - 1);
+    return { forms: [sw.swap16().toString('utf16le')] };
+  }
+  return { forms: [buf.toString('utf8').replace(/^\uFEFF/, ''), buf.toString('latin1').replace(/\0/g, '')] };
+}
+const XML_START = /^\s*</;
+const plistNamesOwn = (buf, paths) => {
+  const { bin, forms } = fileTexts(buf);
+  return forms.some((f) => {
+    if (bin) return namesOwn(f, paths) || namesOwn(normPath(decodedPlist(f)), paths);
+    if (XML_START.test(f)) {
+      const t = withoutComments(f);
+      return namesOwn(t, paths) || namesOwn(normPath(decodedPlist(t)), paths);
+    }
+    return namesOwn(f, paths) || namesOwn(normPath(oldDecoded(f)), paths);
+  });
+};
+// A file over 256 KB that could be a property list in any form: binary, UTF-16 by its mark, or text that starts (after
+// whitespace) like XML or the old format, or is all whitespace that far. launchctl's own program, a log or an archive
+// is none of these.
+const plistLike = (buf) => {
+  if (buf.subarray(0, 6).toString('latin1') === 'bplist') return true;
+  if ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff)) return true;
+  const head = buf.toString('latin1').replace(/^\xEF\xBB\xBF/, '').replace(/^\s+/, '');
+  return head === '' || /^(<|\{|\(|"|\/\*|\/\/)/.test(head);
+};
+const FILE_CAP = 256 * 1024;
+const TOTAL_CAP = 16 * 1024 * 1024;
+const MAX_LOOKS = 50;
+const MAX_ENTRIES = 5000;
+const MAX_PLISTS = 200;
+const LOOK_BUDGET_MS = 300;
+const CANT_CHECK = "this loads or starts a launchd job, and floorboss's guard couldn't read every file it names. Run it from your own terminal.";
+// A word as the shell would reach it: ~ and ~you (your own name only), $HOME and ${HOME}; a relative word from dir.
+const ME = (() => {
+  try {
+    return userInfo().username;
+  } catch {
+    return null;
+  }
+})();
+function wordPathFrom(word, dir) {
+  let w = String(word).replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, homedir());
+  if (ME && (w === `~${ME}` || w.startsWith(`~${ME}/`))) w = homedir() + w.slice(ME.length + 1);
+  else if (w === '~' || w.startsWith('~/')) w = homedir() + w.slice(1);
+  if (w.startsWith('~')) return null;
+  if (!w.startsWith('/')) {
+    if (!dir) return null;
+    w = `${dir}/${w}`;
+  }
+  return w;
+}
+const GLOB = /[*?[]/;
+const WRAPS = new Set(['sudo', 'env', 'exec', 'command', 'nohup', 'time', 'nice', 'xargs']);
+// Each simple command of a text with the folder it runs in: a cd or pushd earlier in the same text moves it (cd alone
+// goes home). A reading of the text, not the shell: a folder built when the command runs is not followed.
+function commandsIn(t, cwd, visited = null) {
+  const out = [];
+  let dir = cwd;
+  let prev = null;
+  const stack = [];
+  const move = (to) => {
+    prev = dir;
+    dir = to;
+    if (to && visited) visited.add(to);
+  };
+  for (const seg of String(t).split(/\|\||&&|[;&|\n`()]/)) {
+    let words = seg.trim().split(/\s+/).filter(Boolean).map((w) => w.replace(/['"]/g, ''));
+    while (words.length && (ENV_WORD.test(words[0]) || WRAPS.has(base(words[0])))) {
+      words.shift();
+      while (words.length && /^-/.test(words[0])) words.shift();
+    }
+    // sh -c 'cd … && rm …': the shell's own words are read as the commands they are.
+    if (words.length > 1 && /^(?:sh|bash|zsh|dash|ksh)$/.test(base(words[0])) && /^-[A-Za-z]*c[A-Za-z]*$/.test(words[1])) words = words.slice(2);
+    if (!words.length) continue;
+    if (words[0] === 'cd' || words[0] === 'pushd' || words[0] === 'popd') {
+      const target = words.slice(1).find((w) => (w === '-' || !/^-/.test(w)) && !/^\d*[<>]/.test(w));
+      if (words[0] === 'popd') move(stack.length ? stack.pop() : null);
+      else if (target === '-') move(prev);
+      else {
+        if (words[0] === 'pushd') stack.push(dir);
+        const p = target === undefined ? homedir() : wordPathFrom(target, dir);
+        move(p ? resolvePath(p) : null);
+      }
+      continue;
+    }
+    out.push({ words, dir });
+  }
+  return out;
+}
+// launchctl handed its words by another program (find -exec or -execdir, xargs), or a text whose folders the reading
+// above can't follow (a variable, cd -, popd): then every folder written in the text is looked in as well.
+const FED = /(?<![\w.-])xargs(?![\w.-])|\s-(?:exec|execdir|ok|okdir)(?![\w-])/i;
+const UNFOLLOWED = /\$(?!HOME(?![A-Za-z0-9_])|\{HOME\})[A-Za-z_{(]|(?<![\w.-])cd\s+-(?![\w-])|(?<![\w.-])popd(?![\w.-])/;
+// What launchctl is given in a text: { files, folders }. Each word after the word launchctl in a simple command, from
+// the folder that command runs in; a word with a wildcard stands for the folder it is in. Plus, as files only, each
+// path written anywhere in the text (a word that starts with / or ~/, or ends in .plist). At most 50 of each.
+function launchctlTargets(texts, cwd) {
+  const files = new Set();
+  const folders = new Set();
+  let cut = false;
+  const add = (p) => {
+    if (GLOB.test(p)) {
+      const head = p.slice(0, p.search(GLOB));
+      folders.add(resolvePath(head.slice(0, head.lastIndexOf('/') + 1) || '/'));
+    } else files.add(resolvePath(p));
+  };
+  const isDir = (p) => {
+    try {
+      return statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  for (const t of texts) {
+    const visited = new Set();
+    const cmds = commandsIn(t, cwd, visited);
+    for (const { words, dir } of cmds) {
+      const at = words.findIndex((w) => /(?:^|\/)launchctl$/i.test(w));
+      if (at < 0) continue;
+      for (const w of words.slice(at + 1)) {
+        if (/^-/.test(w) || /^\d*[<>]/.test(w)) continue;
+        const p = wordPathFrom(w, dir);
+        if (!p) continue;
+        if (files.size >= MAX_LOOKS || folders.size >= MAX_LOOKS) {
+          cut = true;
+          break;
+        }
+        add(p);
+      }
+    }
+    // Fed by another program, or folders not followed: each folder the text names or moves to, and each wildcard's.
+    if (FED.test(t) || UNFOLLOWED.test(t)) {
+      const room = () => (folders.size < MAX_LOOKS ? true : ((cut = true), false));
+      for (const d of visited) if (room()) folders.add(d);
+      if (cwd && room()) folders.add(resolvePath(cwd));
+      for (const raw of t.split(/[\s;&|()`]+/)) {
+        if (!raw) continue;
+        if (!room()) break;
+        const w = raw.replace(/['"]/g, '').replace(/^[A-Za-z_][A-Za-z0-9_]*=/, '').replace(/^\d*[<>]+/, '');
+        if (!w || /^-/.test(w) || w.includes('$')) continue;
+        const p = wordPathFrom(w, cwd);
+        if (!p) continue;
+        if (GLOB.test(p)) add(p);
+        else if (isDir(p)) folders.add(resolvePath(p));
+      }
+    }
+    for (const m of normPath(t).matchAll(/(?:^|[\s=:'"(<>|;&{},`])((?:\/|~\/)[^\s'"<>|;&(){},`]*|[^\s'"<>|;&(){},`\/][^\s'"<>|;&(){},`]*\.plist)(?=$|[\s'"<>|;&(){},`])/gi)) {
+      if (files.size >= MAX_LOOKS) break;
+      const p = wordPathFrom(m[1], cwd);
+      if (p && !GLOB.test(p)) files.add(`file:${resolvePath(p)}`);
+    }
+  }
+  return { args: [...files], folders: [...folders], cut };
+}
+function readCapped(p) {
+  const fd = openSync(p, 'r');
+  try {
+    const buf = Buffer.alloc(FILE_CAP + 1);
+    let got = 0;
+    for (let r; got < buf.length && (r = readSync(fd, buf, got, buf.length - got, null)) > 0; ) got += r;
+    return got > FILE_CAP ? { over: buf.subarray(0, FILE_CAP) } : buf.subarray(0, got);
+  } finally {
+    closeSync(fd);
+  }
+}
+// Why a launchctl text that loads or starts a job is refused in a chat that never ran floorboss, or null: it names
+// floorboss's own job or files, or something launchctl is given is a launchd file whose text names them, or a folder
+// that holds such a file or floorboss's job by its name. A path written elsewhere in the text counts as a file only.
+// Refused as not checked: a file over 256 KB that could be a property list, a folder of more than 5,000 names or 200
+// launchd files, or a scan cut short by 16 MB read in all or 300 ms on the disk (one that read every file isn't). A
+// file that isn't there or can't be read is nothing. When launchctl is fed by find -exec or xargs, or the text holds a
+// variable, cd - or popd, every folder the text names is looked in too (launchctlTargets).
+function ownJobRefusal(given, cwd = process.cwd()) {
+  const paths = ownPaths();
+  const texts = [...new Set(given.flatMap((t) => [t, normPath(t)]))];
+  const OWN = `this loads or starts a launchd job and names floorboss's own job or files. Installing, loading or changing it ${YOURS}`;
+  if (texts.some((t) => namesOwn(t, paths))) return OWN;
+  const started = Date.now();
+  let total = 0;
+  const late = () => Date.now() - started > LOOK_BUDGET_MS || total > TOTAL_CAP;
+  const look = (p) => {
+    let buf = null;
+    try {
+      buf = readCapped(p);
+    } catch {
+      return null;
+    }
+    const b = buf?.over || buf;
+    total += b.length;
+    if (plistNamesOwn(b, paths)) return OWN;
+    return buf?.over && plistLike(buf.over) ? CANT_CHECK : null;
+  };
+  const scanFolder = (p) => {
+    let names = [];
+    try {
+      names = readdirSync(p);
+    } catch {
+      return null;
+    }
+    if (names.length > MAX_ENTRIES) return CANT_CHECK;
+    if (names.some((x) => x.toLowerCase().startsWith(LABEL))) return OWN;
+    const plists = names.filter((x) => /\.plist$/i.test(x));
+    if (plists.length > MAX_PLISTS) return CANT_CHECK;
+    for (const x of plists) {
+      if (late()) return CANT_CHECK;
+      let fst = null;
+      try {
+        fst = statSync(join(p, x));
+      } catch {
+        continue;
+      }
+      if (!fst.isFile()) continue;
+      const why = look(join(p, x));
+      if (why) return why;
+    }
+    return null;
+  };
+  const { args, folders, cut } = launchctlTargets(texts, cwd);
+  // More than 50 files or folders handed to launchctl: not every one would be read.
+  if (cut) return CANT_CHECK;
+  for (const p of folders) {
+    if (late()) return CANT_CHECK;
+    if (namesOwn(p, paths) || namesOwn(realPath(p), paths)) return OWN;
+    const why = scanFolder(p);
+    if (why) return why;
+  }
+  for (const a of args) {
+    if (late()) return CANT_CHECK;
+    const fileOnly = a.startsWith('file:');
+    const p = fileOnly ? a.slice(5) : a;
+    // Only a path that is there counts by its name: launchctl's other words ("load", "gui/501", a label) are read as
+    // paths from the command's folder too, and inside floorboss's own folder each would look like one of its files.
+    // A name written in the text was checked above.
+    let st = null;
+    try {
+      st = statSync(p);
+    } catch {
+      continue;
+    }
+    if (namesOwn(p, paths) || namesOwn(realPath(p), paths)) return OWN;
+    const why = st.isFile() ? look(p) : st.isDirectory() && !fileOnly ? scanFolder(p) : null;
+    if (why) return why;
+  }
+  // Every file was read: nothing was cut short.
+  return null;
+}
+// The launchctl part of the rule, for a shell command's or a connected tool's text readings. wide: the chat ran
+// floorboss (either answer), or nobody is there; then any word that loads or starts a job is refused.
+// One pass over each text in the usual case (launchctl and none of the words after it), as before 0.1.10.
+const ANY_WORD = /\b(bootstrap|load|enable|kickstart|start|submit|asuser|bsexec|setenv|unsetenv|config)\b/i;
+function launchctlRefusal(texts, wide, cwd) {
+  const hits = [];
+  for (const t of texts) {
+    const at = t.search(LAUNCHCTL);
+    if (at >= 0 && ANY_WORD.test(t.slice(at))) hits.push(t);
+  }
+  if (!hits.length) return null;
+  if (hits.some(setsEnv)) return setsEnvWhy();
+  if (!hits.some(loadsJob)) return null;
+  return wide ? LOADS_WIDE() : ownJobRefusal(texts, cwd);
+}
+// floorboss's unattended folder reached by path, in any chat: the data folder's last part joined to "unattended" by a
+// slash (".floorboss/unattended", "floorboss\unattended", any case), or a word that lands in the folder from the
+// folder its command runs in (after a cd or pushd in the same text; a wildcard counts when it could match the folder).
+// The data folder's last path part as a pattern: as it is, the dot required when it has one, or a wildcard standing
+// just before it in place of the dot ("*floorboss", "?floorboss").
+function namePattern(name) {
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!name.startsWith('.')) return `(?:(?<![\\w.-])|(?<=[*?\\]]))${esc(name)}`;
+  return `(?:(?<![\\w.-])\\.|(?<=[*?\\]])\\.?)${esc(name.slice(1))}`;
+}
+function reachesUnattended(texts, cwd) {
+  const homes = [...new Set([home(), realPath(home())].map((h) => resolvePath(h)))];
+  for (const h of homes) {
+    const name = h.split('/').filter(Boolean).pop() || '';
+    if (!name) continue;
+    const re = new RegExp(`${namePattern(name)}[\\\\/]+unattended(?![\\w.-])`, 'i');
+    if (texts.some((t) => re.test(t))) return true;
+  }
+  const targets = homes.map((h) => `${h}/unattended`.toLowerCase());
+  const lands = (p) => {
+    const r = resolvePath(p).toLowerCase();
+    return targets.some((u) => r === u || r.startsWith(`${u}/`));
+  };
+  const globHits = (p) => {
+    const parts = p.replace(/\/{2,}/g, '/').split('/');
+    // * and ? as the shell reads them, and a bracket class ([u], [!x], [a-z]); a [ left open is the character itself.
+    const re = (s) => {
+      let out = '';
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        const close = c === '[' ? s.indexOf(']', i + 2) : -1;
+        if (c === '*') out += '[^/]*';
+        else if (c === '?') out += '[^/]';
+        else if (close > 0) {
+          const body = s.slice(i + 1, close).replace(/^!/, '^').replace(/[\\\]]/g, '\\$&');
+          out += `[${body}]`;
+          i = close;
+        } else out += c.replace(/[.+^${}()|[\]\\*?]/g, '\\$&');
+      }
+      try {
+        return new RegExp(`^${out}$`, 'i');
+      } catch {
+        return /^\0$/;
+      }
+    };
+    for (let k = 2; k <= parts.length; k++) {
+      const prefix = parts.slice(0, k).join('/');
+      if (targets.some((u) => re(prefix).test(u))) return true;
+    }
+    return false;
+  };
+  for (const t of texts) {
+    for (const { words, dir } of commandsIn(t, cwd)) {
+      for (const w of words) {
+        if (/^-/.test(w)) continue;
+        const p = wordPathFrom(w.replace(/^\d*[<>]+/, ''), dir);
+        if (!p) continue;
+        if (GLOB.test(p) ? globHits(p) : lands(p)) return true;
+      }
+    }
+  }
+  return false;
+}
+// The off switch without modelling the shell (0.1.10). NAME is the data folder's last path part exactly as it is
+// (".floorboss" by default, the dot required when it has one; a custom FLOORBOSS_HOME's own last part), in any case.
+// - NAME beside "unattended" or the word off: refused, whatever runs it, unless the whole command is plainly a note
+//   (plainNote). No list of writing words: an interpreter, an archiver or a pipe into a shell all count.
+// - NAME beside a wildcard: refused with a writing word (WRITES) or a redirect into the data folder.
+// - From inside the data folder: a writing word beside "unattended", off or a wildcard.
+// A folder that only shares the name without its dot (a repository called floorboss, the plugin cache) is not NAME.
+const WRITES = new RegExp(
+  [
+    '(?<![\\w.-])(?:rm|rmdir|mv|cp|ln|rsync|tar|xargs|truncate|unlink|touch|chmod|chown|tee|dd|install|mkfifo)(?![\\w.-])',
+    // git when it changes files on disk (a commit or a log, whose message may name the folder, doesn't).
+    '(?<![\\w.-])git(?![\\w.-])[^;&|\\n]*?\\s(?:-C|--work-tree|clean|rm|mv|checkout|restore|reset|stash|apply|am|pull|merge|switch|rebase|cherry-pick|revert|clone|init|worktree)(?![\\w-])',
+    '(?<![\\w.-])find(?![\\w.-])[^;&|\\n]*?\\s-(?:delete|exec|execdir|ok|okdir)(?![\\w-])',
+    '(?<![\\w.-])(?:sh|bash|zsh|dash|ksh|fish)(?:\\s+-[A-Za-z]+)*\\s+-[A-Za-z]*c',
+    '(?<![\\w.-])env(?![\\w.-])[^;&|\\n]*?\\s(?:-[A-Za-z]*C|--chdir)',
+    '(?<![\\w.-])(?:perl|python[0-9.]*|node|nodejs|ruby|bun|deno|osascript)(?:\\s+-[A-Za-z]+)*\\s+-[A-Za-z]*e',
+  ].join('|'),
+  'i'
+);
+const dataHomes = () => [...new Set([home(), realPath(home())].map((h) => resolvePath(h)))];
+const NAME_RES = () =>
+  dataHomes()
+    .map((h) => h.split('/').filter(Boolean).pop() || '')
+    .filter(Boolean)
+    .map((name) => ({ name, re: new RegExp(`${namePattern(name)}(?![\\w-])`, 'i') }));
+const insideData = (p) => dataHomes().some((h) => p === h || p.startsWith(h + sep));
+// A write's target outside the data folder: not NAME as a path part, and not a path that resolves into it.
+function outsideData(target, cwd) {
+  const w = String(target).replace(/['"]/g, '');
+  if (!w) return false;
+  if (NAME_RES().some(({ re }) => re.test(w))) return false;
+  const p = wordPathFrom(w, cwd);
+  return !(p && insideData(resolvePath(p)));
+}
+// Two allowlists that read characters, not shell features (0.1.10, review 5): bash and zsh each have expansions that
+// run code without a $( or a backtick (zsh's ${(e)…}, =(…), glob qualifiers). So a note or a plain read holds only
+// these characters outside quotes; a single-quoted string holds anything but a line break; a double-quoted one holds
+// no $, backtick, backslash or !. safeWords gives the text with each quoted string emptied, or null.
+const SAFE_BARE = /^[A-Za-z0-9 _./~:,@%+=-]*$/;
+function safeWords(text, extra = '') {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "'" || ch === '"') {
+      const close = text.indexOf(ch, i + 1);
+      if (close < 0) return null;
+      const body = text.slice(i + 1, close);
+      if (/[\r\n]/.test(body) || (ch === '"' && /[$`\\!]/.test(body))) return null;
+      out += '""';
+      i = close;
+      continue;
+    }
+    if (!SAFE_BARE.test(ch) && !extra.includes(ch)) return null;
+    out += ch;
+  }
+  return out;
+}
+// Where a note may write: a .md, .txt or .log file (or /dev/null) outside the data folder, not under a .git folder,
+// ~/.ssh, ~/Library/LaunchAgents or ~/.config, and not a dotfile or dot folder at the top of your home. Not a file a
+// build tool runs later (CMakeLists.txt, requirements*.txt). Not a link made earlier: a target that is a symbolic
+// link, or a file with more than one name, is no note; and the same checks run on the folder it is really in.
+function badNotePlace(p) {
+  if (insideData(p)) return true;
+  if (/(?:^|\/)\.git(?:\/|$)/.test(p)) return true;
+  const leaf = p.split('/').pop();
+  if (/^cmakelists\.txt$|^requirements.*\.txt$/i.test(leaf)) return true;
+  const homes = new Set([resolvePath(homedir())]);
+  try {
+    homes.add(realpathSync(homedir()));
+  } catch {}
+  for (const h of homes) {
+    if (!p.startsWith(h + '/')) continue;
+    const rest = p.slice(h.length + 1);
+    if (rest.startsWith('.') || /^Library\/LaunchAgents(?:\/|$)/i.test(rest)) return true;
+  }
+  return false;
+}
+function noteTarget(target, cwd) {
+  const w = String(target);
+  if (!/^[\w./~+-]+$/.test(w)) return false;
+  const p0 = wordPathFrom(w, cwd);
+  if (!p0) return false;
+  const p = resolvePath(p0);
+  if (p === '/dev/null') return true;
+  if (!/\.(?:md|txt|log)$/i.test(p)) return false;
+  if (!outsideData(w, cwd) || badNotePlace(p)) return false;
+  try {
+    const st = lstatSync(p);
+    if (st.isSymbolicLink() || st.nlink > 1 || !st.isFile()) return false;
+  } catch {}
+  let folder = null;
+  try {
+    folder = realpathSync(dirname(p));
+  } catch {}
+  if (folder && badNotePlace(join(folder, p.split('/').pop()))) return false;
+  return true;
+}
+// The whole command is plainly a note: echo, printf or cat on their own, printed or written to a note file
+// (noteTarget); a cat here-document whose delimiter is quoted (<<'EOF'), ended by its first closing line, which must
+// be the command's last; git commit with -m or -F (-F - with such a here-document); or unattended.mjs off or status.
+// A script written by a note and run by a second command is a stated limit (SECURITY.md).
+export function plainNote(command, cwd = process.cwd()) {
+  const c = String(command || '').trim();
+  if (!c) return false;
+  if (unattendedCall(c)) return true;
+  const lines = c.split('\n');
+  if (lines.length > 1) {
+    const head = lines[0].match(/^(cat|git\s+commit\s+-F\s*-)((?:\s+[^<]*)?)\s*<<(-?)\s*(['"])(\w+)\4(.*)$/);
+    if (!head) return false;
+    const around = `${head[2]} ${head[6]}`;
+    const bare = safeWords(around, '>');
+    if (bare === null) return false;
+    const strip = head[3] === '-';
+    const close = lines.findIndex((l, i) => i > 0 && (strip ? l.replace(/^\t+/, '') : l) === head[5]);
+    if (close !== lines.length - 1) return false;
+    const redirect = bare.match(/^\s*(?:(>>?)\s*(\S+))?\s*$/);
+    if (!redirect) return false;
+    if (/^git/.test(head[1])) return !redirect[1];
+    return !redirect[1] || noteTarget(redirect[2], cwd);
+  }
+  const bare = safeWords(c, '>');
+  if (bare === null) return false;
+  if (/^git\s+commit\b[^>]*$/.test(bare)) return /\s(?:-[A-Za-z]*[mF]|--message|--file)(?:[\s=]|$|"")/.test(bare);
+  const m = bare.match(/^(?:echo|printf|cat)(?![\w.-])([^>]*)(?:(>>?)\s*(\S+))?\s*$/);
+  if (!m) return false;
+  if (!m[2]) return true;
+  return noteTarget(m[3], cwd);
+}
+// The whole command only reads: grep, egrep, fgrep, rg, cat, head, tail, ls, jq, wc, du, stat or cut, joined only by
+// single pipes, in the same characters as a note (safeWords), with no redirect; rg without --pre, --pre-glob,
+// --hostname-bin or -z.
+const READERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'cat', 'head', 'tail', 'ls', 'jq', 'wc', 'du', 'stat', 'cut']);
+export function plainReader(command) {
+  const c = String(command || '').trim();
+  if (!c) return false;
+  const bare = safeWords(c, '|');
+  if (bare === null || /\|\|/.test(bare)) return false;
+  return bare.split('|').every((seg) => {
+    const words = seg.trim().split(/\s+/);
+    if (!READERS.has(words[0] || '')) return false;
+    if (words[0] === 'rg' && words.some((w) => /^--(?:pre|pre-glob|search-zip|hostname-bin)(?:=|$)/.test(w) || /^-[A-Za-z]*z/.test(w))) return false;
+    return true;
+  });
+}
+function writesNearData(texts, cwd, cmd = texts[0]) {
+  const names = NAME_RES();
+  const fromInside = !!cwd && insideData(resolvePath(cwd));
+  const UNATT = /(?<![\w-])unattended(?![\w-])/i;
+  const OFF = /(?<![\w.-])off(?![\w-])/i;
+  const into = (t) => {
+    for (const m of t.matchAll(/(?<![<>&])>{1,2}\|?\s*([^\s;&|()<>]+)/g)) if (!outsideData(m[1], cwd)) return true;
+    return false;
+  };
+  const named = (t) => names.some(({ re }) => re.test(t));
+  if (texts.some((t) => named(t) && (UNATT.test(t) || OFF.test(t))) && !plainNote(cmd, cwd)) return true;
+  for (const t of texts) {
+    const writes = WRITES.test(t) || into(t);
+    if (!writes) continue;
+    if (named(t) && GLOB.test(t)) return true;
+    if (fromInside && (UNATT.test(t.replace(/unattended\.mjs/gi, '')) || GLOB.test(t) || OFF.test(t))) return true;
+  }
+  return false;
+}
 
 // A name rule, not a sandbox, for Bash, PowerShell and Monitor commands. It can't see a name the shell builds some
 // other way (a variable, a wildcard that isn't on the name's end, an interpreter handed the name in pieces, a copy
 // or a link of the script under another name). In the session that ran floorboss no other shell command runs at
 // all. Nothing that sends relies on this rule.
-export function scheduleRefusal(command) {
+// wide: the chat ran floorboss (either answer to the chat limits question), so every launchctl command that loads or
+// starts a job is refused; false in any other chat, where only one naming floorboss's own job or files is. The guard
+// says which (hooks/guard.mjs); a caller that doesn't say gets the wide rule.
+// cwd: the folder the command runs in (the hook input's cwd), for relative paths and the data folder test.
+export function scheduleRefusal(command, { wide = true, cwd = process.cwd() } = {}) {
   const cmd = String(command || '');
   if (!cmd) return null;
   if (readOnlyLook(cmd)) return null;
@@ -467,15 +1120,24 @@ export function scheduleRefusal(command) {
   const texts = [...new Set(readings(cmd).flatMap((t) => [t, normPath(t)]))];
   const has = (re) => texts.some((t) => re.test(t));
   if (has(INSTALLER) && !unattendedCall(cmd))
-    return `this names floorboss's unattended.mjs with something other than "off" or "status". Installing, removing or switching on what floorboss runs on its own ${YOURS}`;
+    return INSTALLER_WHY;
   if (has(TOKEN_NAME)) return NOT_THE_TOKEN;
   if (has(LAUNCH_FOLLOWUPS)) return NOT_THE_LAUNCHER;
   if (texts.some((t) => t.toLowerCase().includes(LABEL))) return `this names floorboss's scheduled job (${LABEL_PREFIX}…) or its launchd file. Installing, loading or changing it ${YOURS}`;
-  if (texts.some(startsJob)) return `this names launchctl with a word that loads or starts a launchd job, or sets what the jobs it starts are given, and with floorboss installed that ${YOURS}`;
-  const inData = [...new Set([home(), realPath(home())].flatMap((h) => [h, normPath(h)]))].some((h) => texts.some((t) => t.includes(h)) || process.cwd() === h || process.cwd().startsWith(h + sep));
+  const lc = launchctlRefusal(texts, wide, cwd);
+  if (lc) return lc;
+  const inData = [...new Set([home(), realPath(home())].flatMap((h) => [h, normPath(h)]))].some((h) => texts.some((t) => t.includes(h)) || cwd === h || cwd.startsWith(h + sep));
   const mine = has(/floorboss/i) || inData;
-  if (namesFolder(texts) && mine)
-    return `this names floorboss's unattended folder (its off switch, log and records). Only floorboss's own scripts write there; switching unattended runs back on ${YOURS}`;
+  // The unattended folder (0.1.10): in a chat that ran floorboss (wide), named beside the word floorboss, as before.
+  // In any chat by path: the data folder's own path (~ and $HOME read as the shell reads them), the $FLOORBOSS_HOME
+  // variable, a command run from inside the data folder, the data folder's name joined to it by a slash, or a word that
+  // lands in it after a cd (reachesUnattended); or a writing word beside the data folder's name and the folder's name
+  // or a wildcard (writesNearData). A note that only mentions both words passes in a chat that never ran it.
+  const toFolder = inData || has(/\$\{?FLOORBOSS_HOME(?![A-Za-z0-9_])/) || (wide && has(/floorboss/i));
+  // In a chat that never ran floorboss, a command that only reads (plainReader) may look in the folder.
+  const reader = !wide && plainReader(cmd);
+  if (!reader && ((namesFolder(texts) && toFolder) || (!plainNote(cmd, cwd) && reachesUnattended(texts, cwd)) || writesNearData(texts, cwd, cmd)))
+    return FOLDER_WHY;
   // today.html is read freely (open, cat); written, moved or removed only by floorboss's own scripts.
   if (mine && has(/today\.html/i) && has(/>|(?<![\w.-])(rm|mv|cp|ln|tee|dd|sed|truncate|unlink|mkfifo|touch|chmod|install|rsync)(?![\w.-])/i))
     return `this writes, moves or removes floorboss's today.html, which only its own scripts write. ${YOURS.replace(/^is done/, 'What runs on its own is set up')}`;
@@ -491,6 +1153,10 @@ export function scheduleRefusal(command) {
   // name's end: ledger.json?, ledger*, release*.)
   if (mine && has(/ledger(?:\.jsonl|\.?(?:j(?:s(?:o(?:n)?)?)?)?\s*[*?[{])|(?<![\w.-])released[\\/]|(?<![\w.-])released?\s*[*?[{]/i) && has(/>|(?<![\w.-])(rm|mv|cp|ln|tee|dd|sed|awk|perl|python3?|ruby|node|truncate|unlink|mkfifo|touch|chmod|install|rsync)(?![\w.-])/i))
     return "this writes, moves or removes floorboss's ledger or its release marks, which only floorboss's own scripts and its guard write. Ask floorboss to record what happened instead (outreach record).";
+  // The record of your picks at the final approval (lib/autosend/pick.mjs), written only by the guard from the dialog:
+  // the same rule as the ledger's, in any session. (Also by a wildcard on the name's end: picks.json?, picks*.)
+  if (mine && has(/(?<![\w.-])picks(?:\.jsonl|\.?(?:j(?:s(?:o(?:n(?:l)?)?)?)?)?\s*[*?[{])/i) && has(/>|(?<![\w.-])(rm|mv|cp|ln|tee|dd|sed|awk|perl|python3?|ruby|node|truncate|unlink|mkfifo|touch|chmod|install|rsync)(?![\w.-])/i))
+    return `this changes floorboss's record of your picks at the final approval, which only its guard writes. ${RECORD_NEXT}`;
   // floorboss's holds index (holds-index.json, its .stamp and .tmp, in the cache folder beside the data folder): the same.
   if (has(/holds-index/i) && has(/>|(?<![\w.-])(rm|mv|cp|ln|tee|dd|sed|awk|perl|python3?|ruby|node|truncate|unlink|mkfifo|touch|chmod|install|rsync)(?![\w.-])/i))
     return "this writes, moves or removes floorboss's holds index, which only floorboss's own scripts write.";
@@ -597,7 +1263,8 @@ function gather(input) {
 // 50 short paths resolved (pathRefusal: hooks/guard/files.mjs). A tool that plainly reads is not looked at: a
 // search for "launchctl load" or a read of the brief's page is none of this rule's business. For any other tool,
 // what can't be checked is refused: too large, too deep, or anything going wrong on the way.
-export function mcpScheduleRefusal(tool, input, pathRefusal) {
+// wide: as for scheduleRefusal.
+export function mcpScheduleRefusal(tool, input, pathRefusal, { wide = true, cwd = process.cwd() } = {}) {
   if (plainlyReads(tool)) return null;
   try {
     const g = gather(input);
@@ -610,13 +1277,14 @@ export function mcpScheduleRefusal(tool, input, pathRefusal) {
       for (let at = t.search(INSTALLER); at >= 0; ) {
         const rest = t.slice(at + 'unattended'.length, at + 'unattended'.length + 40);
         if (!/^\.mjs\s+(off|status)(?![\w.-])/i.test(rest))
-          return `this names floorboss's unattended.mjs with something other than "off" or "status". Installing, removing or switching on what floorboss runs on its own ${YOURS}`;
+          return INSTALLER_WHY;
         const next = t.slice(at + 1).search(INSTALLER);
         at = next < 0 ? -1 : at + 1 + next;
       }
     }
     if (texts.some((t) => t.toLowerCase().includes(LABEL))) return `this names floorboss's scheduled job (${LABEL_PREFIX}…) or its launchd file. Installing, loading or changing it ${YOURS}`;
-    if (texts.some(startsJob)) return `this names launchctl with a word that loads or starts a launchd job, or sets what the jobs it starts are given, and with floorboss installed that ${YOURS}`;
+    const lc = launchctlRefusal(texts, wide, cwd);
+    if (lc) return lc;
     if (has(TOKEN_NAME)) return NOT_THE_TOKEN;
     if (has(LAUNCH_FOLLOWUPS)) return NOT_THE_LAUNCHER;
     // floorboss's unattended folder and today.html: named as a path into its data folder, or beside a word that
@@ -625,7 +1293,7 @@ export function mcpScheduleRefusal(tool, input, pathRefusal) {
     const inData = texts.some((t) => homes.some((h) => t.toLowerCase().includes(h))) || has(/\.floorboss(?![\w-])/i);
     const acts = has(/>|(?<![\w.-])(rm|mv|cp|ln|tee|dd|sed|truncate|unlink|rmdir|mkfifo|touch|chmod|chown|install|rsync|write|delete|remove|move|rename|overwrite)(?![\w.-])/i);
     if ((namesFolder(texts) || has(/today\.html/i)) && (inData || (acts && has(/floorboss/i))))
-      return `this names floorboss's unattended folder or today.html (its off switch, log, records and page), which only floorboss's own scripts write. Switching unattended runs back on ${YOURS}`;
+      return `this names floorboss's unattended folder or its today.html page. Only floorboss's own scripts write there. Switching unattended runs back on ${YOURS}`;
     // At most a second on the paths: a tree planted 480 folders deep, or a chain of links, can make each one slow.
     const started = Date.now();
     for (const p of g.paths) {

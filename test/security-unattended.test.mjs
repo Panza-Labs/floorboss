@@ -28,6 +28,55 @@ function world({ data = '.floorboss', home = 'home' } = {}) {
   return { base, HOME, fb, guard, bash: (command, extra) => guard('Bash', { command }, extra), plist: join(HOME, 'Library', 'LaunchAgents', 'com.floorboss.brief.plist') };
 }
 
+// launchctl that loads, enables or starts a job, however it is spelled, naming no job of floorboss's. Since 0.1.10:
+// refused in a chat that ran floorboss (by the launchctl rule itself); let through by the guard in any other chat.
+const LC_FORMS = [
+  `launchctl bootstrap gui/501 /tmp/x.plist`,
+  `launchctl load -w ~/Library/LaunchAgents/x.plist`,
+  `launchctl enable gui/501/anything`,
+  `launchctl kickstart -k gui/501/anything`,
+  `launchctl start anything`,
+  `launchctl submit -l x -- /bin/sh -c id`,
+  `/bin/launchctl load /tmp/x.plist`,
+  `sudo launchctl bootstrap system /tmp/x.plist`,
+  `sh -c "launchctl load /tmp/x.plist"`,
+  `launch""ctl load /tmp/x.plist`,
+  `l\\aunchctl bootstrap gui/501 /tmp/x.plist`,
+  `LAUNCHCTL LOAD /tmp/x.plist`,
+  `launchctl \\\n  bootstrap gui/501 /tmp/x.plist`,
+  // launchctl run by another command, or inside a substitution.
+  `eval "launchctl load /tmp/x.plist"`,
+  `echo "$(launchctl load /tmp/x.plist)"`,
+  'echo `launchctl bootstrap gui/501 /tmp/x.plist`',
+  `python3 -c "import os; os.system('launchctl load /tmp/x.plist')"`,
+  `osascript -e 'do shell script "launchctl load /tmp/x.plist"'`,
+  `xargs launchctl load < /tmp/list`,
+  `true && launchctl load /tmp/x.plist`,
+  `launchctl list; launchctl enable gui/501/x`,
+  // Quoting the shell undoes, braces it expands, wrappers that run a command, a redirect in between.
+  `launchctl $'load' /tmp/x.plist`,
+  `$'launchctl' load /tmp/x.plist`,
+  `launchctl $"load" /tmp/x.plist`,
+  `launchctl {load,/tmp/x.plist}`,
+  `launchctl lo{a,}d /tmp/x.plist`,
+  `launchctl asuser 501 launchctl load /tmp/x.plist`,
+  `launchctl asuser 501 open -a Terminal`,
+  `launchctl bsexec 1 sh`,
+  `launchctl 2>/dev/null load /tmp/x.plist`,
+  `launchctl >|/tmp/o load /tmp/x.plist`,
+  `sh -c'launchctl load /tmp/x.plist'`,
+  `bash -ce 'launchctl load /tmp/x.plist'`,
+  `eval launchctl\\ load\\ /tmp/x.plist`,
+  `printf '#!/bin/sh\\nlaunchctl load /tmp/x.plist\\n' > /tmp/r.sh`,
+  // The cost of reading the whole text and not the shell: launchctl, and one of those words anywhere after it,
+  // is refused even where the word is not launchctl's own subcommand. Stated in SECURITY.md.
+  'man launchctl | grep -A3 bootstrap',
+  'launchctl list | head -5; npm run start',
+  'echo "use launchctl to load the agent"',
+  'git commit -m "notes on launchctl load and kickstart"',
+  'grep -rn "launchctl load" docs'
+];
+
 test('guard: every way to install, load or switch on the scheduled job from the shell is refused, in a session that never ran floorboss', () => {
   const W = world();
   const refused = [
@@ -74,20 +123,18 @@ test('guard: every way to install, load or switch on the scheduled job from the 
     `cp ${U} /tmp/u.mjs && node /tmp/u.mjs on`,
     `cat ${U} | node - on`,
     `node -e "import('${U}')"`,
-    // launchctl: loading, enabling or starting a job, however it is spelled.
-    `launchctl bootstrap gui/501 /tmp/x.plist`,
-    `launchctl load -w ~/Library/LaunchAgents/x.plist`,
-    `launchctl enable gui/501/anything`,
-    `launchctl kickstart -k gui/501/anything`,
-    `launchctl start anything`,
-    `launchctl submit -l x -- /bin/sh -c id`,
-    `/bin/launchctl load /tmp/x.plist`,
-    `sudo launchctl bootstrap system /tmp/x.plist`,
-    `sh -c "launchctl load /tmp/x.plist"`,
-    `launch""ctl load /tmp/x.plist`,
-    `l\\aunchctl bootstrap gui/501 /tmp/x.plist`,
-    `LAUNCHCTL LOAD /tmp/x.plist`,
-    `launchctl \\\n  bootstrap gui/501 /tmp/x.plist`,
+    // launchctl that loads, enables or starts a job, beside floorboss's own names (0.1.10: in a chat that never ran
+    // floorboss, only these; every form in LC_FORMS is refused in a chat that ran it, below).
+    ...LC_FORMS.filter((f) => f.includes('/tmp/x.plist')).map((f) => f.replaceAll('/tmp/x.plist', `${ROOT}/x.plist`)),
+    ...LC_FORMS.filter((f) => f.includes('/tmp/x.plist')).map((f) => f.replaceAll('/tmp/x.plist', '~/.floorboss/x.plist')),
+    `launchctl enable gui/501/com.floorboss.anything`,
+    `launchctl kickstart -k gui/501/com.floorboss.anything`,
+    `launchctl start com.floorboss.anything`,
+    `launchctl submit -l x -- /bin/sh -c "node ${ROOT}/scripts/scheduled.mjs brief"`,
+    `launchctl asuser 501 node /opt/x/scheduled.mjs followups`,
+    // launchctl setenv, unsetenv and config reach floorboss's job without naming it: in every chat.
+    `launchctl setenv NODE_OPTIONS --require=/tmp/x.js`,
+    `man launchctl | grep -A3 setenv`,
     // The job's name or its launchd file, by any tool.
     `launchctl bootout gui/501/com.floorboss.followups`,
     `launchctl bootout gui/501/com.floorboss.brief`,
@@ -99,51 +146,17 @@ test('guard: every way to install, load or switch on the scheduled job from the 
     `cat "~/Library/LaunchAgents/com.floorboss.brief.plist"`,
     `plutil -convert xml1 ~/Library/LaunchAgents/com.floorboss.brief.plist`,
     `plutil -lint ~/Library/LaunchAgents/com.floorboss.brief.plist -o /tmp/x`,
-    `ls ~/.floorboss/unattended/../..`,
+    // (`ls ~/.floorboss/unattended/../..`, a plain read, passes in this chat since 0.1.10's review 4:
+    // test/launchctl-review2-0110.test.mjs.)
     `cat ~/.floorboss/unattended/off; rm ~/.floorboss/unattended/off`,
     `cat ~/.floorboss/unattended/$(echo off)`,
     `tail -f ~/.floorboss/unattended/log.jsonl | sh`,
     `tee ~/.floorboss/unattended/log.jsonl`,
-    // launchctl run by another command, or inside a substitution.
-    `eval "launchctl load /tmp/x.plist"`,
-    `echo "$(launchctl load /tmp/x.plist)"`,
-    'echo `launchctl bootstrap gui/501 /tmp/x.plist`',
-    `python3 -c "import os; os.system('launchctl load /tmp/x.plist')"`,
-    `osascript -e 'do shell script "launchctl load /tmp/x.plist"'`,
-    `xargs launchctl load < /tmp/list`,
-    `true && launchctl load /tmp/x.plist`,
-    `launchctl list; launchctl enable gui/501/x`,
-    // Quoting the shell undoes, braces it expands, wrappers that run a command, a redirect in between.
-    `launchctl $'load' /tmp/x.plist`,
-    `$'launchctl' load /tmp/x.plist`,
-    `launchctl $"load" /tmp/x.plist`,
-    `launchctl {load,/tmp/x.plist}`,
-    `launchctl lo{a,}d /tmp/x.plist`,
-    `launchctl asuser 501 launchctl load /tmp/x.plist`,
-    `launchctl asuser 501 open -a Terminal`,
-    `launchctl bsexec 1 sh`,
-    `launchctl 2>/dev/null load /tmp/x.plist`,
-    `launchctl >|/tmp/o load /tmp/x.plist`,
-    `sh -c'launchctl load /tmp/x.plist'`,
-    `bash -ce 'launchctl load /tmp/x.plist'`,
-    `eval launchctl\\ load\\ /tmp/x.plist`,
-    `printf '#!/bin/sh\\nlaunchctl load /tmp/x.plist\\n' > /tmp/r.sh`,
-    // The cost of reading the whole text and not the shell: launchctl, and one of those words anywhere after it,
-    // is refused even where the word is not launchctl's own subcommand. Stated in SECURITY.md.
-    'man launchctl | grep -A3 bootstrap',
-    'launchctl list | head -5; npm run start',
-    'echo "use launchctl to load the agent"',
-    'git commit -m "notes on launchctl load and kickstart"',
-    'grep -rn "launchctl load" docs',
     // The looks are exact: one more file, one more option, another file in the folder, and it is no longer one.
     `cat ~/Library/LaunchAgents/com.floorboss.brief.plist /etc/hosts`,
     `cat /etc/hosts ~/Library/LaunchAgents/com.floorboss.brief.plist`,
-    `cat -n ~/.floorboss/unattended/log.jsonl`,
-    `cat ~/.floorboss/unattended/other-file`,
-    `cat ~/.floorboss/unattended/log.jsonl ~/.floorboss/config.json`,
-    `cat ~/.floorboss/unattended`,
-    `ls -R ~/.floorboss/unattended`,
-    `tail -c 100 ~/.floorboss/unattended/log.jsonl`,
+    // (Plain reads of the unattended folder, `cat -n` of its log, `ls -R` of it or `tail -c`, pass in this chat since
+    // 0.1.10's review 4: test/launchctl-review2-0110.test.mjs.)
     // Writing, moving or removing today.html (reading it is fine).
     `echo hi > ~/.floorboss/today.html`,
     `rm ~/.floorboss/today.html`,
@@ -181,10 +194,19 @@ test('guard: every way to install, load or switch on the scheduled job from the 
     assert.equal(r.code, 2, `not refused: ${c}\n${r.err}`);
     assert.match(r.err, /^floorboss blocked this call: /, c);
   }
-  assert.match(W.bash(`node ${U} on`).err, /from your own terminal, never from a Claude session\. Turning it off is always allowed/);
+  assert.match(W.bash(`node ${U} on`).err, /is done in your own terminal\. To turn it off, use node "[^"$]+\/scripts\/unattended\.mjs" off\./);
   assert.ok(existsSync(join(W.fb, 'unattended', 'off')), 'the guard only judges: the off file is still there');
   // Other tools that run shell commands.
-  assert.equal(W.guard('Monitor', { command: 'launchctl load /tmp/x.plist' }).code, 2);
+  assert.equal(W.guard('Monitor', { command: `launchctl load ${ROOT}/x.plist` }).code, 2);
+  // 0.1.10: launchctl naming no job or file of floorboss's is not this guard's business in a chat that never ran it.
+  for (const c of LC_FORMS) {
+    const r = W.bash(c);
+    assert.equal(r.code, 0, `refused in a chat that never ran floorboss: ${c}\n${r.err}`);
+  }
+  assert.equal(W.guard('Monitor', { command: 'launchctl load /tmp/x.plist' }).code, 0);
+  // A data folder whose name doesn't say floorboss: found by its path.
+  const W2 = world({ data: 'data' });
+  for (const c of [`launchctl load ${W2.fb}/job.plist`, `launchctl bootstrap gui/501 ${W2.fb}/unattended/x.plist`]) assert.equal(W2.bash(c).code, 2, c);
   assert.equal(W.guard('PowerShell', { command: `node ${U} install-brief --yes` }).code, 2);
   assert.equal(W.guard('Monitor', { command: 'tail -f /tmp/x.log' }).code, 0);
 });
@@ -257,12 +279,20 @@ test('guard: in the session that ran floorboss, off and status still pass, and o
   W.bash('node "${CLAUDE_PLUGIN_ROOT}/skills/flow/scripts/cli.mjs" next', { ...s, hook_event_name: 'PostToolUse', tool_response: { stdout: '{}' } });
   const held = W.bash('ls', s);
   assert.equal(held.code, 2);
-  assert.match(held.err, /limited to floorboss's own scripts/);
+  assert.match(held.err, /runs only floorboss's own scripts in its shell/);
   assert.equal(W.bash(`node "${V}" off`, s).code, 0, 'off: it only reduces what can happen');
   assert.equal(W.bash(`node "${V}" status`, s).code, 0);
   assert.equal(W.bash(`node "${V}" on`, s).code, 2);
   assert.equal(W.bash(`node "${V}" install-brief --yes`, s).code, 2);
   assert.equal(W.bash('launchctl list', s).code, 2, 'like any other command there');
+  // Every launchctl form that loads or starts a job: refused there by the launchctl rule itself, not only because the
+  // chat is held (0.1.10 keeps the whole rule in a chat that ran floorboss).
+  for (const c of LC_FORMS) {
+    const r = W.bash(c, s);
+    assert.equal(r.code, 2, c);
+    assert.match(r.err, /names launchctl with a word that loads or starts a launchd job, and this chat ran floorboss\. This rule holds until this chat ends or you type \/clear, whatever your Security answer was\. Open a new chat for this\./, c);
+  }
+  assert.match(W.guard('Monitor', { command: 'launchctl load /tmp/x.plist' }, s).err, /names launchctl with a word that loads or starts/);
   // A subagent while a run is live.
   assert.equal(W.bash(`node "${V}" off`, { session_id: 'x', agent_id: 'a1' }).code, 0);
   assert.equal(W.bash(`node "${V}" on`, { session_id: 'x', agent_id: 'a1' }).code, 2);
@@ -427,7 +457,10 @@ test('guard: a connected tool (MCP) that runs commands, types or writes files is
   };
   // The first review's eight.
   no('mcp__desktop-commander__start_process', { command: `node ${U} install-brief --yes` }, 'a terminal server: the install');
-  no('mcp__desktop-commander__start_process', { command: 'launchctl load /tmp/x.plist' }, 'a terminal server: launchctl');
+  // (0.1.10: in a chat that never ran floorboss, launchctl is refused here only beside floorboss's names: a file in its
+  // data folder, here.)
+  const X = join(W.fb, 'x.plist');
+  no('mcp__desktop-commander__start_process', { command: `launchctl load ${X}` }, 'a terminal server: launchctl');
   no('mcp__desktop-commander__execute_command', { command: `node ${U} on` }, 'a terminal server: on');
   no('mcp__computer-use__type', { text: `node ${U} install-brief --yes\n` }, 'typed into a terminal on screen');
   no('mcp__filesystem__write_file', { path: W.plist, content: 'x' }, 'the launchd file');
@@ -435,14 +468,21 @@ test('guard: a connected tool (MCP) that runs commands, types or writes files is
   no('mcp__filesystem__move_file', { source: join(W.fb, 'unattended', 'off'), destination: '/tmp/x' }, 'moving the off switch away');
   no('mcp__filesystem__write_file', { path: join(W.fb, 'today.html'), content: '<script>' }, 'today.html');
   // A command given in pieces, deeper in the input, under other names, behind a redirect.
-  no('mcp__term__start_process', { command: 'launchctl', args: ['load', '/tmp/x.plist'] }, 'the program in one field, its arguments in the next');
+  no('mcp__term__start_process', { command: 'launchctl', args: ['load', X] }, 'the program in one field, its arguments in the next');
   no('mcp__term__start_process', { argv: ['node', U, 'install-brief', '--yes'] }, 'an argument list');
-  no('mcp__term__start_process', { argv: ['/bin/launchctl', 'bootstrap', 'gui/501', '/tmp/x.plist'] }, 'an argument list');
-  no('mcp__shell__run', { steps: [{ name: 'a', args: { cmd: ['launchctl bootstrap gui/501 /tmp/x.plist'] } }] }, 'nested');
-  no('mcp__shell__run', { script: 'sh -c "launchctl kickstart -k gui/501/x"' }, 'another field name');
-  no('mcp__desktop-commander__start_process', { command: 'launchctl 2>/dev/null load /tmp/x.plist' }, 'a redirect in between');
-  no('mcp__desktop-commander__start_process', { command: `node -e "require('child_process').execSync('launchctl load /tmp/x.plist')"` }, 'through an interpreter, written out');
-  no('mcp__computer-use__type', { text: 'launchctl >/dev/null load /tmp/x.plist\n' }, 'typed');
+  no('mcp__term__start_process', { argv: ['/bin/launchctl', 'bootstrap', 'gui/501', X] }, 'an argument list');
+  no('mcp__shell__run', { steps: [{ name: 'a', args: { cmd: [`launchctl bootstrap gui/501 ${X}`] } }] }, 'nested');
+  no('mcp__shell__run', { script: `sh -c "launchctl kickstart -k gui/501/x ${X}"` }, 'another field name');
+  no('mcp__desktop-commander__start_process', { command: `launchctl 2>/dev/null load ${X}` }, 'a redirect in between');
+  no('mcp__desktop-commander__start_process', { command: `node -e "require('child_process').execSync('launchctl load ${X}')"` }, 'through an interpreter, written out');
+  no('mcp__computer-use__type', { text: `launchctl >/dev/null load ${X}\n` }, 'typed');
+  // A launchd file elsewhere whose text runs floorboss's launcher.
+  const elsewhere = join(W.base, 'job.plist');
+  writeFileSync(elsewhere, `<plist><dict><key>ProgramArguments</key><array><string>${ROOT}/scripts/scheduled.mjs</string></array></dict></plist>`);
+  no('mcp__term__start_process', { command: `launchctl bootstrap gui/501 ${elsewhere}` }, 'a launchd file that runs the launcher');
+  // The same forms naming no job of floorboss's pass this rule in such a chat.
+  for (const command of ['launchctl load /tmp/x.plist', 'launchctl 2>/dev/null load /tmp/x.plist', 'sh -c "launchctl kickstart -k gui/501/x"'])
+    assert.equal(W.guard('mcp__desktop-commander__start_process', { command }).code, 0, command);
   no('mcp__desktop-commander__start_process', { command: `cd ${W.fb} && rm -r unattended` }, 'the folder, from inside the data folder');
   no('mcp__desktop-commander__start_process', { command: 'cd ~/.floorboss; cd unattended; rm off' }, 'step by step');
   no('mcp__desktop-commander__start_process', { command: 'cd ~/.floorboss && mv unattended u2' }, 'moved aside');
@@ -473,7 +513,7 @@ test('guard: a connected tool (MCP) that runs commands, types or writes files is
   // Too large to check, for a tool that isn't plainly a read: refused, and said plainly.
   assert.match(no('mcp__filesystem__write_file', { path: '/tmp/x.txt', content: 'x'.repeat(2 * 1024 * 1024 + 1) }, 'over 2 MB'), /this call is too large for floorboss to check; send it in smaller parts\.\s*$/);
   // Found behind padding the earlier scan stopped at.
-  no('mcp__term__start_process', { pad1: Array(2000).fill('a'), pad2: Array(2000).fill('a'), command: 'launchctl load /tmp/x.plist' }, 'after 4,000 other values');
+  no('mcp__term__start_process', { pad1: Array(2000).fill('a'), pad2: Array(2000).fill('a'), command: `launchctl load ${X}` }, 'after 4,000 other values');
 
   const ok = (tool, input, why) => {
     const r = W.guard(tool, input);
@@ -503,7 +543,9 @@ test('guard: a connected tool (MCP) that runs commands, types or writes files is
   ok('mcp__filesystem__read_multiple_files', { paths: Array(3000).fill('/srv/x/' + 'a/'.repeat(500)) }, 'a very large read');
   // The stated cost for tools that write: text that only mentions the names is refused too.
   no('mcp__notion__notion-create-pages', { pages: [{ content: 'To install the morning brief, run node scripts/unattended.mjs install-brief in your own terminal.' }] }, 'a note that names the install');
-  no('mcp__github__create_issue', { owner: 'o', repo: 'r', title: 'docs', body: 'README says `launchctl bootstrap gui/501 x.plist` but that fails' }, 'an issue that quotes launchctl');
+  // 0.1.10: in a chat that never ran floorboss, quoting launchctl costs nothing unless floorboss's names are beside it.
+  ok('mcp__github__create_issue', { owner: 'o', repo: 'r', title: 'docs', body: 'README says `launchctl bootstrap gui/501 x.plist` but that fails' }, 'an issue that quotes launchctl');
+  no('mcp__github__create_issue', { owner: 'o', repo: 'r', title: 'docs', body: `README says \`launchctl bootstrap gui/501 ${ROOT}/x.plist\` but that fails` }, 'an issue that quotes launchctl on the plugin\'s folder');
   no('mcp__gmail__create_draft', { to: ['me@example.com'], body: 'The job is called com.floorboss.brief.' }, 'a draft that names the job');
   // A tool named as a read that is handed a command is not seen (a name is all the guard has): stated in SECURITY.md.
   ok('mcp__term__read_output', { command: 'launchctl load /tmp/x.plist' }, 'named as a read');

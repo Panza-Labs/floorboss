@@ -26,12 +26,12 @@ loads, and all data lives in `~/.floorboss/` (or `FLOORBOSS_HOME`) with private 
 
 A guard hook (`hooks/guard.mjs`, with most of its rules in `hooks/guard/`) checks every MCP call and Claude's own file tools. Commands pre-approve only
 floorboss's scripts and reads and writes in its data folder. Claude never reads keys, credentials, shell
-histories or browser profiles, and never edits floorboss's records. While a run is under way (tied to the
+histories or browser profiles, and never edits floorboss's records. Nor does it read the usual files where AI tools and editors keep logins and MCP keys. While a run is under way (tied to the
 Claude session that ran it, until that session ends; it never limits another session), tools may only read, the browser opens only pages
 floorboss has a reason to and never runs script, and Claude writes only to the data folder and the temp
-folder. WebFetch is gated during a run too: it opens only LinkedIn profiles, known event apps and the event
-sites the user named, and no web address or search query may run past 300 characters, a line break or an
-email address, so WebFetch should not be on "always allow" in a floorboss session. Opening a browser window (to send notes in an event app or LinkedIn, or to log messages in your CRM) asks you at its first browser call, saying what the window lets the browser do; until you allow it, every call in it asks. The CRM log window is held to the same rules as the send window: only the CRM's contact, record,
+folder. WebFetch is gated during a run too. It opens only the list page you named (without a query) and known event apps.
+LinkedIn profiles open too. No web address may run past 300 characters, a line break or an email address. A
+search query stops at 100 characters. So WebFetch should not be on "always allow" in a floorboss session. Opening a browser window (to send notes in an event app or LinkedIn, or to log messages in your CRM) asks you at its first browser call, saying what the window lets the browser do; until you allow it, every call in it asks. The CRM log window is held to the same rules as the send window: only the CRM's contact, record,
 search and task pages, only the listed messages and their people's own details typed, and a prompt with the
 full text before each message goes in. During a run, saving a connection to a server setup didn't find, moving one to another server, or forgetting one asks you first; a subagent can do none of these, and a test call runs only on its own job's server. Every send, test call, CRM task, new CRM contact, browser note and logged message asks
 the user, showing the full text; a batch of mailbox drafts asks once, listing who each is to. The one call that
@@ -58,6 +58,7 @@ The guard is split by topic, so a reviewer can take one file at a time:
 | `hooks/guard/shell.mjs` | Bash: calls to floorboss's own scripts, saving or forgetting a connection during a run, and no installing, loading or switching on of what floorboss runs on its own. |
 | `hooks/guard/web.mjs` | WebFetch and WebSearch during a run. |
 | `hooks/guard/run.mjs` | The run lock and the session: which tools are checked, subagents, forked sessions. |
+| `hooks/guard/limits.mjs` | How the chat is limited. It finds the answer that holds for a call. It says whether the wide limits hold now. It notes when a chat has read outside text. The record itself is `lib/limits.mjs`. |
 | `hooks/guard/after-call.mjs` | What is recorded after a call has run. |
 | `hooks/guard/unattended.mjs` | Unattended follow-up drafts: the opt-in and authorisation prompts and what their post hook writes, the run's ticket, the CRM judgements, and the guard's "allow", only in a ticketed run when every check holds, for three calls: the mailbox read and the CRM read for a person on the ticket, and that person's authorised draft. |
 | `hooks/guard/witness.mjs` | What the guard reads itself in a mailbox's or CRM's raw answer in an unattended run. |
@@ -156,23 +157,104 @@ while a run is under way:
 
 - **Messages, drafts, CRM tasks and new CRM contacts** carry only what you approved or what floorboss listed,
   to the one person listed, and ask you each time (the table below).
-- **Web pages and searches** take no address or query over 300 characters, with a line break or with an
-  email address in it. WebFetch opens only LinkedIn profiles, the event apps floorboss knows and the event
-  sites you named. The researcher (the one agent with the open web) opens only pages its own searches found
-  and the sites of companies on your list. Its brief is names, titles and companies, each person's segment, your company
-  and goal, your proof lines, and whether a company is your customer or partner or in your CRM. It never gets your
-  CRM's notes, owners or statuses.
+- **Web pages and searches** refuse an address over 300 characters. An address with a line break or an email
+  address in it is refused too. A search query is at most 100 characters, and each run has a cap on searches.
+  WebFetch opens the list page you named, without a query, or its next pages by number. A list page that needs its
+  query opens in the browser, which asks you first. Another page of that site asks you first too. Event-app pages
+  and LinkedIn profiles open too, with no query or fragment. The main chat gets a capped number of pages per run.
+  The researcher is the one agent with the open web. It opens only sites its own searches found and the sites of
+  companies on your list. Each opens as the site itself or its www. name, with no query or fragment. Paths are
+  short. Each researcher gets a capped number of pages per site, and each run a capped total. Its brief is a file
+  floorboss writes, and the guard starts the researcher with nothing else. The brief holds each person's name and
+  title. It holds their company and segment name too. It may add your company and goal. Names and titles are cut to
+  one short line, and so is your goal. They carry no links or email addresses. It may say whether a company is your
+  customer or partner or in your CRM. It never holds your proof lines or research sources. Claude can edit those
+  files during a run. It never holds your CRM's notes, owners or statuses, or your mail.
 - **The browser** opens only the pages floorboss has a reason to, under the same address limits. A CRM site
-  where every customer has their own address (`yourco.my.salesforce.com`) asks you first.
+  where every customer has their own address (`yourco.my.salesforce.com`) asks you first. So does an event-app
+  subdomain that no event of yours names. On these fixed sites it takes no query or fragment.
+  Two kinds of query are kept. One is a list's page number. The other is a window's search for a person it lists.
+  On LinkedIn it opens only profiles (`/in/<name>`) and your messages. Paths on these fixed sites are short and plain.
+  "Limits we know about" says what still fits in them.
+  A hook sees only the address asked for. It can't see a redirect or what the page's own script sends.
 - **People-data lookups** (Apollo, Clay and the like) carry one person you agreed to look up: their name,
   company, title or profile link, and nothing else.
 - **Your other connected tools** (Notion, Drive, Slack, GitHub and the like) get nothing from the session
   that ran floorboss until it ends, reads included. Other sessions are not limited: one session's run never
   limits another session or its subagents (only a call that names no session at all is held to reads for the run's 30
   minutes).
-- **Claude Code tools floorboss has no rule for** (publishing a page, scheduled or remote agents, messages to
-  other sessions) wait until the session that ran floorboss ends. A session you resume later gets the
-  same limits back.
+- **Claude Code tools floorboss has no rule for** wait as long as the chat's limits hold. Publishing a page and
+  messages to other sessions are two of them. See "How the chat is limited" below. A session you resume later
+  gets the same limits back.
+
+### How the chat is limited
+
+Right after the disclaimer, floorboss offers a security choice. It reads "To protect you, should Claude do only
+floorboss's predefined tasks in this chat?" Claude Code asks it with AskUserQuestion. "Only floorboss's tasks" is
+the recommended answer. It works as 0.1.9 did. After its first floorboss step, the chat runs only floorboss steps
+until it ends. `/clear` or a new session lifts the limits. "Other tasks too" never sets the wide limits.
+
+"Only floorboss's tasks" holds in every chat once chosen, and the question isn't asked again. "Other tasks too"
+holds only in the chat that chose it. Any other chat gets the whole-chat limits and is asked again. A chat after
+`/clear` is a new session, so it is asked again too. The guard keeps each chat's "Other tasks too" for 14 days.
+
+The answer covers the limits on the shell and on agents. It also covers WebFetch and WebSearch. Claude Code tools
+floorboss has no rule for follow it too, SendMessage among them. The guard holds connected tools to reads until the
+chat ends. It holds the browser the same way. Claude's file writes stay inside floorboss's folders too. Under "Other
+tasks too" those holds don't protect you. The next paragraph says why.
+
+RemoteTrigger stays limited to floorboss's own routine in a chat that ran floorboss. So do agents that would run off
+this computer.
+
+A free shell runs as you. That is the shell under "Other tasks too", and in any chat that never ran floorboss. A free shell
+can change any floorboss file and the plugin's settings. The guard doesn't defend against that. With "Other tasks too", a
+hidden instruction could write floorboss's records, your approvals among them. It could end floorboss's holds on
+connected tools and the browser. It could send data out through the shell. It could also read your key files.
+Claude's own file tools still can't write the records or read key files. Connected-tool calls still must match their
+recipes.
+
+The guard records the answer itself, after the AskUserQuestion call ran. It records only floorboss's question, word
+for word, from the main conversation. The question and its options live in `lib/offered.mjs`. The step that asks and
+the guard that records read them from there. An answer from a subagent records nothing. So does a question Claude
+words itself, or an answer in the user's own words. An answer Claude Code gave after an idle timeout records nothing
+too. `flow answer` refuses the question. An AskUserQuestion that carries floorboss's question with answers filled in is
+refused before it runs. The record is `limits.json` in the data folder. Claude's file tools can't write it. A free
+shell in any chat could, by a form the guard doesn't read. In a limited chat the shell runs only floorboss's scripts. A shell command that names one of the records
+is refused in any chat, by its text only. No record means the whole-chat limits. So does a record the guard can't read.
+
+A weaker answer counts only in a chat that hasn't read outside text yet. A chat has read once the guard let through
+any call in it after its first floorboss step. A call in one of its subagents counts too. The disclaimer step and the
+question itself don't count. Neither does a floorboss skill or a read of floorboss's own plugin files. Nor does the
+daily routine's first command when it asks for no Gmail read. That holds only if each event it names is in the
+data folder.
+The tools that don't count as reading are these.
+
+- `TodoWrite`
+- `TodoRead`
+- `EnterPlanMode`
+- `ExitPlanMode`
+- `TaskStop`
+- `KillShell`
+- `KillBash`
+- `AskUserQuestion`
+- `Write`
+- `SubagentHandback`
+
+Every other tool counts. TaskOutput and BashOutput count. So does LS. ToolSearch counts as a read, except a `select:`
+of the tools listed above or of these.
+
+- `ToolSearch`
+- `LS`
+- `NotebookRead`
+- `BashOutput`
+- `TaskOutput`
+
+Those are the other quiet tools the guard knows (`QUIET_TOOLS`). When its record can't be updated in
+time, the guard leaves a mark of the chat's own instead. A floorboss step counts as reading until the guard has read its output. A stronger answer applies at once in
+any chat. A chat that read keeps the answer it read under. A weaker answer recorded later in another chat never
+loosens it. The guard keeps this in `chat-reads.json`. It never replaces that file when it can't read it. Every chat
+then counts as one that read. A chat that ran floorboss but isn't named there counts as read too. A run that
+floorboss's scheduler started is always fully limited. So is a Claude Code session in the cloud, where nothing is asked.
 
 ### What runs on its own
 
@@ -210,9 +292,55 @@ README says how). The brief is described first; the follow-up drafts after it.
   And in every session the guard refuses these names:
   - `unattended.mjs` with anything but `off` or `status`;
   - the job (`com.floorboss.…`) or its launchd file;
-  - the word `launchctl` with, anywhere after it in the same text, a word that loads or starts a job or runs
-    a command through it: `bootstrap`, `load`, `enable`, `kickstart`, `start`, `submit`, `asuser`, `bsexec`;
-  - floorboss's `unattended` folder, and a write, move or removal of `today.html`.
+  - the word `launchctl` with `setenv`, `unsetenv` or `config` anywhere after it in the same text;
+  - floorboss's `unattended` folder by its path, and a write, move or removal of `today.html`.
+
+  In a chat that ran floorboss, the `unattended` folder also counts when named beside the word floorboss.
+  In any other chat, only its path counts. That is the data folder's path, `~` or `$HOME` for it, or
+  `$FLOORBOSS_HOME`. A command run from inside the data folder counts too. So does the data folder's name
+  joined to `unattended` by a slash (`.floorboss/unattended`), in any case. A word that lands in the folder
+  after a `cd` or `pushd` in the same command counts as well. A wildcard counts when it could match the folder.
+  "From inside" means the folder Claude Code says the command runs in (the hook's `cwd`).
+  The guard doesn't try to follow every shell trick to that folder. It reads the data folder's own name
+  instead. That is the last part of its path, dot included (`.floorboss` unless you moved it).
+  - In any chat, that name beside `unattended` or the word `off` is refused, whatever program runs it.
+  - A plain note passes. That is `echo`, `printf` or `cat`, printed or written to a note file.
+    So does `git commit -m` and `unattended.mjs off` or `status`.
+  - A note file ends in `.md`, `.txt` or `.log`. It can't be in the data folder or a `.git` folder.
+    Nor can it sit in `~/.ssh`, `~/.config` or `~/Library/LaunchAgents`, or be a dotfile in your home.
+    A link or a file with a second name is no note file. The guard checks the folder it really sits in.
+    A file a build tool runs is none either (`CMakeLists.txt`, `requirements.txt`).
+  - The guard reads a note's characters, not shell features. Outside quotes it holds letters, digits and
+    `_./~:,@%+=-` only. Single quotes may hold anything. Double quotes hold no `$`, backtick, backslash or bang.
+  - A here-document note needs a quoted delimiter (`<<'EOF'`). Its first closing line must end the command.
+  - In a chat that never ran floorboss, a plain read passes. Its readers are `grep rg cat head tail ls jq wc du
+    stat cut`. Single pipes may join them, in the note's characters.
+  - The name beside a wildcard is refused when the command writes, moves or removes. Writing words include
+    `rm`, `git clean` and `find -delete`. `sh -c`, `env -C` and `perl -e` count too.
+  - From inside the data folder, a writing command beside `off`, `unattended` or a wildcard is refused.
+  - A folder called `floorboss` without the dot isn't that name. A repository or the plugin cache is one.
+
+  Whether `launchctl` may load or start a job depends on the chat. The guard reads eight words for it
+  (`bootstrap` / `load` / `enable` / `kickstart` / `start` / `submit` / `asuser` / `bsexec`).
+  - In a chat that ran floorboss, the guard refuses every such command. That holds with either answer to the
+    limits question. "Ran floorboss" means floorboss's 14-day record of such chats, not only the last 12 hours.
+    A run lock the guard can't read counts as a run too.
+  - In any other chat, it refuses one only when it names floorboss's own job or files. Those are the job's
+    name, any `scheduled.mjs` or `unattended.mjs`, the plugin's folder and floorboss's data folder. A launchd
+    file the command names counts when its text names one of these.
+  - A folder counts only when `launchctl` itself is given it. It counts when it holds floorboss's job or such
+    a file. A wildcard stands for the folder it is in. A relative path is read from the folder after any `cd`.
+  - When `find -exec` or `xargs` feeds `launchctl`, every folder the command names is looked in. The same
+    holds when the command has a variable, `cd -` or `popd`.
+  - The file is read as XML, binary, UTF-16 or the old text format with its escapes. An XML comment doesn't
+    count, since launchd ignores it.
+  - Some files are refused as not checked. One is a file over 256 KB that could be a launchd file. A folder of
+    over 5,000 names or 200 launchd files is another. So is more than 50 paths given to `launchctl`.
+    The guard also refuses when 16 MB or 300 ms of reading cuts its look short. A look that read every file
+    refuses nothing.
+  - Any other job is yours to load. Claude Code's own prompt for the command is the check there.
+  - `setenv`, `unsetenv` and `config` change what every job is given, floorboss's included. They stay
+    refused in every chat.
 
   Where it reads them: in Bash, PowerShell and Monitor commands, as written and again with quotes, `$'…'`,
   backslashes and backticks removed, and with the braces and commas of `{a,b}` removed (not expanded: see the
@@ -245,6 +373,7 @@ README says how). The brief is described first; the follow-up drafts after it.
   allowed: `/floorboss:unattended off`. Tests: `test/security-unattended.test.mjs`,
   `test/security-schedule-differential.test.mjs` (1,563 cases from four reviews, and 200 recorded launchd files),
   `test/security-guard-speed.test.mjs`, `test/unattended-install.test.mjs`, `test/brief.test.mjs`.
+  The launchctl rule for each kind of chat is tested in `test/launchctl-scope-0110.test.mjs`.
 - **Removing it.** From your terminal, `node scripts/unattended.mjs uninstall-brief` unloads the job and
   deletes the file. Disabling or uninstalling the plugin leaves the launchd file behind, pointing at a script
   that may be gone; remove it with that command first, or delete the file and log out and in.
@@ -503,6 +632,16 @@ user installs (the release process, CI, the marketplace file) is as welcome as o
 
 ## Limits we know about
 
+- Without a transcript on disk, a chat's limits can lift after 12 quiet hours. A floorboss step restarts that clock.
+  So does a file tool call floorboss allows, or a call it allows to one of its connectors. Resuming the chat restarts
+  it too. A run that no plain Bash call started has the same 12-hour limit, even with a transcript. A wrapper or
+  PowerShell can start such a run.
+- Text a chat read before its first floorboss step isn't counted as reading. Nor is text produced by a background
+  task started before it. Start floorboss in a new chat.
+- With "Other tasks too", a free shell can change any floorboss file and the plugin's settings. It could change your approvals.
+- A forked chat that carries a run counts as one that read. It keeps the whole-chat limits.
+- A damaged `chat-reads.json` holds every chat to the whole-chat limits. Remove it in your own terminal to reset it.
+- A real AskUserQuestion hook input from Claude Code 2.1.334 matched the shape the guard reads.
 - **Which session a subagent belongs to.** A subagent is limited if its input names a session that ran
   floorboss. That is its `session_id`, or a transcript path in that session's folder
   (`<project>/<session id>/subagents/`). It also notes each subagent that session starts (the SubagentStart hook)
@@ -529,6 +668,9 @@ user installs (the release process, CI, the marketplace file) is as welcome as o
 - **What counts as a floorboss run in a transcript.** The guard reads a forked or resumed session's transcript. It
   counts only a plain Bash call of this plugin's scripts that starts a run. The call's result must show it ran. A copy of the scripts elsewhere doesn't count. A transcript too big to read at once is read on later, 1.5
   seconds per call.
+- **A list from a page.** A hidden instruction on a page could add people to your list.
+  floorboss could then research them, and a paid lookup tool could look them up. Give the list as your own
+  file. A fix is planned for 0.1.11.
 - **A run lock file that can't be read.** Each session is judged on its own record and transcript. A session
   that shows a floorboss run is held, and any other is free.
 
@@ -572,9 +714,15 @@ user installs (the release process, CI, the marketplace file) is as welcome as o
     may open twice;
   - a copy of the install script under another name, a link to it made without naming the plugin's folder (`ln -s`
     with the folder's path is refused), and a relative file name with no folder;
+  - in a chat that never ran floorboss, `launchctl` that reaches floorboss's job without naming it. A name
+    built when the command runs is one way. A launchd file changed after the guard read it is another.
+    Claude Code's own prompt for the command is the check there;
   - another scheduler (cron), and a shell command that writes into floorboss's data folder without naming any
     of this (`rm -rf ~/.floorboss`), in a session that never ran floorboss, where Claude Code's own prompt for
     the command is the check;
+  - a link to the data folder made in an earlier command, then used to reach the `unattended` folder;
+  - the data folder's name built when the command runs (`P=.floor; Q=boss`, base64, a look-alike letter);
+  - a script written by one command and run by the next (`echo … > notes.txt`, then `sh notes.txt`);
   - a connected tool named like a read that writes or runs something (`d1_database_query`, `navigate`,
     `query`): the name is all the guard has.
 
@@ -583,13 +731,19 @@ user installs (the release process, CI, the marketplace file) is as welcome as o
   prompt can already write any launchd job of its own, and floorboss's job only builds and opens a page it
   rendered itself. Nothing that sends relies on this gate, and nothing that sends will.
 
-  What the rules cost: `launchctl` with one of the start words anywhere after it is refused even when the word
-  isn't launchctl's own (`man launchctl | grep bootstrap`, `launchctl list; npm run start`, a commit message
-  about `launchctl load`), so with floorboss installed Claude can't load or start any launchd job for you; a
+  What the rules cost. In a chat that ran floorboss, `launchctl` with a start word after it is refused. That
+  holds even when the word isn't launchctl's own (`man launchctl | grep bootstrap`). So Claude can't load or
+  start any launchd job for you in that chat. In any other chat, only a command naming floorboss's job or
+  files pays that cost. `launchctl` with `setenv`, `unsetenv` or `config` after it is refused in every chat.
+  That includes a commit message or a note that names them. In a chat that ran floorboss, a shell note
+  naming floorboss and its `unattended` folder is refused. Elsewhere such a note passes. In any chat, a
+  command naming the data folder (`.floorboss`) with `unattended` or `off` is refused unless it is a plain
+  note. A script that only reads is refused too (`python3 -c "open('.floorboss/unattended/off')"`).
+  Beyond that, a
   command that only mentions `unattended.mjs` or `com.floorboss.` is refused; a launchd file that names any
   `scheduled.mjs` or `unattended.mjs` is refused, another project's own included; and a connected tool that
-  writes is refused when its input names any of these (a Slack, Notion, Jira or GitHub write that quotes a
-  `launchctl load` command), when it mentions floorboss, `today.html` or the `unattended` folder and a word
+  writes is refused when its input names any of these (in a chat that ran floorboss, a Slack, Notion, Jira or
+  GitHub write that quotes a `launchctl load` command), when it mentions floorboss, `today.html` or the `unattended` folder and a word
   like "remove", "move" or "write" together (a note about cleaning up floorboss's page), or when it is too
   large for one pass (the caps above). Do those from your terminal, or
   turn the plugin off for that session.
@@ -684,17 +838,38 @@ user installs (the release process, CI, the marketplace file) is as welcome as o
 - **Inside the CRM log window.** Once you allow the window, the browser may type a listed person's own details
   (name, email, company) to find their record, and floorboss can't tell a search box from a new-contact form. It
   never types anything else there, and each message's text still asks.
+- **Redirects and page script.** The guard checks the address the browser is asked to open. It can't see where
+  that page then redirects, or what the page's own script loads or sends. An allowed site that forwards its visitors
+  elsewhere takes the browser with it.
+- **Short paths.** An event app or CRM web app gets the path of each call.
+  It can be up to 120 characters long. On LinkedIn a profile name of up to 100 characters does the same.
+  Letters from any alphabet pass, and digits too. So text that steers the browser could still send a little at a
+  time to those vendors. A query or a fragment there is refused.
 - **Clicks in a browser window.** Once you allow a window, the guard checks the pages it opens and the text it
   types, but not what it clicks. For up to 20 minutes, a click on an allowed page (Delete on a CRM record, for
   example) gets no further prompt from floorboss. Watch the window while it's open, and close it if the browser
   does something you didn't ask for.
-- **What the researcher opens.** It's held to hosts its searches returned and to the domains of people on your
-  list, with their subdomains. Text that steers it could send it to a search only an attacker's page answers, and
-  an attendee can register with a domain they control. A link to such a site could carry what the researcher
-  holds: names, titles and companies, your label for each person's segment, your company and goal, your proof lines,
-  and whether a company is your customer or partner. Email addresses are refused.
+- **What the researcher opens.** It opens sites its searches returned and the sites of companies on your list. Text
+  that steers it could send it to a search only an attacker's page answers. An attendee can also register with a
+  domain they control. A link to such a site carries only a short path. The guard refuses a query or a fragment
+  there. It refuses a subdomain too, and caps the pages per site.
+- **What no hook sees.** A site can redirect a fetched page to another address, and the guard checks only the first
+  one. A markdown image in Claude's reply loads from its address when the reply is shown. No hook sees that reply
+  text, so floorboss can't check that address.
 - **Search during a run.** Claude's search shows matching lines only from floorboss's data folder, but it can
   still list matching files elsewhere and open them, apart from the key files Read refuses by name.
+- **A secret under an ordinary name.** Read refuses the usual token files by name in every chat.
+  That covers the Codex and Gemini CLI folders and the MCP files in your home folder.
+  It covers the Claude desktop app's MCP file and browser stores, and editor user settings.
+  It also covers JSON files named for credentials, a service account or an OAuth client secret.
+  That name rule doesn't apply inside floorboss's own folders. The other rules do.
+  The Codex app's worktrees in `~/.codex/worktrees` stay readable.
+  A search for `**/*.json` or `**/settings.json` from your home folder is refused too.
+  It holds at your home folder or above it. A glob through `../` from a project counts too.
+  A token in a file with an ordinary name stays readable, such as notes.txt.
+  A project's own MCP file stays readable too. Keep keys out of it as env references.
+  Outside a run, a search over a folder holding a refused file may still print its lines.
+  A hard link outside floorboss's folders can still reach a refused file under another name.
 - **Screen-control tools.** A remote-devices server's browser tools are held as a browser, but its `computer_*`
   tools (clicks and keys on the whole screen) aren't: they get the limits any other server's tools get, and
   floorboss can't see which page or app they reach.

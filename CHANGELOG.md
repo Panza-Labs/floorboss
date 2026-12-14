@@ -2,6 +2,77 @@
 
 All notable changes to floorboss are listed here. The format follows Keep a Changelog.
 
+## [0.1.10] - 2026-12-13
+
+### Security
+- floorboss now offers a security choice right after the disclaimer. It reads "To protect you, should Claude do only floorboss's predefined tasks in this chat?"
+- "Only floorboss's tasks" is the recommended answer and works as 0.1.9 did. With no answer, it holds.
+- "Only floorboss's tasks" holds in every chat, and the question isn't asked again.
+- "Other tasks too" holds only in the chat that chose it. A new chat, or one after /clear, is asked again.
+- "Other tasks too" keeps the shell and agents free in that chat, except launchctl. Other Claude Code tools and the web stay free too.
+- With "Other tasks too", a hidden instruction could write floorboss's records, your approvals among them. It would use a command form the guard doesn't read.
+- It could also read your key files.
+- It could also end floorboss's holds on connected tools and the browser. It could send data out through the shell.
+- floorboss's guard records the answer from the question itself. Claude's file tools can't write it, but a free shell in any chat could.
+- An AskUserQuestion that carries floorboss's question with answers filled in is refused.
+- The disclaimer and the README now say floorboss sends only what you approve in a chat it limits.
+- A free shell can no longer change the record of your final approval picks by naming it.
+- A question in other words records nothing. So does an answer from a subagent or an idle timeout.
+- A weaker answer counts only in a chat that hasn't read a list or a page yet. A stronger one applies at once.
+- A run that floorboss's scheduler started is always fully limited. So is any Claude Code session in the cloud.
+- Most refusals now say what to do next.
+- Some rules hold during a run whatever your Security answer was. Their refusals now say so.
+- The final approval no longer takes an answer Claude Code gave on its own after an idle timeout.
+
+### Setup
+- The new command `/floorboss:limits` asks the question again.
+- With a daily routine, "Other tasks too" is easiest to choose with /floorboss:limits in a new chat.
+- Each chat's first floorboss step says in one line how that chat is limited.
+- In Codex the disclaimer opens by saying floorboss doesn't limit the chat there. No guard runs there.
+
+### Fixes
+- Unattended follow-ups now count a held person by the event's own day. Before, they used your computer's day.
+- Your computer's midnight could fall inside the event's hours. Then a held person came back on the list that day.
+- Their model run repeated, and people after them could get no draft. No wrong or extra email went out.
+- Chats that never ran floorboss can load your own launchd jobs again. Only floorboss's own job stays refused there.
+- Those chats can also write notes that mention floorboss's unattended folder. Only a command that reaches it by path is refused.
+- The unattended summary now puts each item under its event's own date. A line with no event of its own goes on its run's dates, or your computer's date.
+- A run over events in two zones shows its start and stop on each event's date.
+- floorboss's own git no longer runs a file filter from your git settings, such as git-lfs. Such a filter could stop a sync for the wrong reason.
+- A filter that floorboss can't switch off now stops the step with a plain reason. This covers a name with "=" or one that isn't plain text.
+- Setup now says why git stopped, apart from changes not committed in floorboss's folder.
+- Claude's file tools now refuse to read or search more files that hold tokens, in every chat.
+- These are the Codex and Gemini CLI folders, your home folder's MCP files and editor user settings.
+- The Claude desktop app's MCP file and browser stores are refused too. Its skills stay readable.
+- A project's own MCP file stays readable. Keep keys out of it as env references.
+- A JSON file named for credentials, a service account or an OAuth client secret is refused too.
+- That holds even when the file has no secret in it. It doesn't apply inside floorboss's own folders.
+- The Hugging Face token, Kaggle's key file and GitHub Copilot's login are refused too.
+- The Codex app's worktrees in `~/.codex/worktrees` stay readable.
+- A search for `**/*.json` or `**/settings.json` from your home folder is now refused.
+- It holds at your home folder or above it. A glob through `../` from a project counts too.
+- A secret in a file with an ordinary name stays readable, such as notes.txt.
+- The public CI failed on 0.1.8 and 0.1.9. The causes of the failing tests are now fixed. That CI runs Linux with Node 22, in zones far from UTC.
+- During a run, the browser opened event apps and LinkedIn with any address. CRM web apps opened the same way.
+- A query on one of those sites could carry data out.
+- On those sites the browser now refuses a query or a fragment. It keeps a list's page number and a window's search for a listed person.
+- An event-app subdomain that no event of yours names now asks you first. A tenant CRM subdomain already did.
+- On LinkedIn the browser now opens only a person's profile and your messages. Company pages are refused.
+- Paths on event apps and CRM web apps are now capped at 120 plain characters. The list page you gave still opens with no query.
+- During a run, opening a page in Claude in Chrome was refused. The guard read the tab number as an address.
+- Chrome DevTools' page opening was refused the same way, for its "url" type.
+- Now such a call may carry its address and a few known fields. Those are a tab number and a timeout.
+- The page type and when to stop waiting count too. So does the answer to a "leave this page?" prompt.
+- Any other field is refused.
+- No browser call may change the browser itself while floorboss limits it. Its launch options and a proxy are refused.
+- So are a page script and any value written as a flag ("--"). This holds for reads too.
+- The researcher now starts only with a brief file floorboss wrote. Free text or an edited brief is refused.
+- A brief no longer holds your proof lines or research sources, since Claude can edit them. Names and goals are cut to one short line.
+- The step now gives the researcher one line naming its brief. floorboss's guard hands the researcher the file's own text.
+- The researcher now opens a found site or a company's site only as itself or its www. name. It sends no query or fragment. Its paths are short. Each researcher has a page cap per site, and each run has a total cap.
+- WebFetch in the main chat now opens your list page without a query. It also opens the list's next pages by number. Other pages of that site ask you first. Event apps and LinkedIn profiles open with no query or fragment. Each run has a cap on pages.
+- A web search during a run now stops at 100 characters. Each run also has a cap on searches.
+
 ## [0.1.9] - 2026-11-28
 
 ### Security
